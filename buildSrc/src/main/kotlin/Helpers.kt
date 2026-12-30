@@ -147,6 +147,7 @@ fun Project.setupApp() {
     android.apply {
         defaultConfig {
             applicationId = pkgName
+            resValue("string", "shortcut_package", pkgName)
             versionCode = verCode
             versionName = verName
             buildConfigField("String", "PRE_VERSION_NAME", "\"\"")
@@ -182,6 +183,11 @@ fun Project.setupApp() {
             create("fdroid")
             create("play")
             create("preview") {
+                applicationId = "com.corenale.nekobox.preview"
+                resValue("string", "shortcut_package", "com.corenale.nekobox.preview")
+                providers.gradleProperty("previewVersionCode").orNull?.let {
+                    versionCode = it.toInt()
+                }
                 buildConfigField(
                     "String",
                     "PRE_VERSION_NAME",

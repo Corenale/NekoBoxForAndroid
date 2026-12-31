@@ -3,8 +3,8 @@ package multipath
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -17,6 +17,7 @@ import (
 )
 
 type Platform interface {
+	ProbeHosts() string
 	Generation(channel int32) int64
 	BindTransport(fd, channel int32, generation int64) error
 	ResolveEndpoint(host string, channel int32, generation int64) (string, error)
@@ -159,51 +160,55 @@ func (g *group) pick() (*link, error) {
 	}
 	return nil, unavailable
 }
+
+// Retry only during setup, before the caller can send any payload.
+func openSession[T io.Closer](g *group, ctx context.Context, dial func(context.Context, adapter.Outbound) (T, error)) (T, *lease, error) {
+	var zero T
+	var previous *link
+	for range 2 {
+		l, err := g.pick()
+		if err != nil || l == previous {
+			return zero, nil, unavailable
+		}
+		attempt, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(l.ctx, cancel)
+		c, err := dial(attempt, l.proxy)
+		stop()
+		cancel()
+		var owner *lease
+		if err == nil {
+			owner, err = l.track(c, true)
+		}
+		g.mu.Lock()
+		stale := g.ready[l.id] != l || l.failed.Load() || l.ctx.Err() != nil || g.platform.Generation(l.id) != l.generation
+		g.mu.Unlock()
+		if !stale && ctx.Err() == nil {
+			return c, owner, err
+		}
+		if owner != nil {
+			owner.Close()
+		}
+		if ctx.Err() != nil {
+			return zero, nil, ctx.Err()
+		}
+		previous = l
+	}
+	return zero, nil, unavailable
+}
+
 func (g *group) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
-	l, e := g.pick()
+	c, o, e := openSession(g, ctx, func(ctx context.Context, p adapter.Outbound) (net.Conn, error) { return p.DialContext(ctx, network, d) })
 	if e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(l.ctx, cancel)
-	defer stop()
-	c, e := l.proxy.DialContext(ctx, network, d)
-	if e != nil {
-		return nil, e
-	}
-	if g.platform.Generation(l.id) != l.generation {
-		c.Close()
-		return nil, unavailable
-	}
-	owner, e := l.track(c, true)
-	if e != nil {
-		return nil, e
-	}
-	return &stream{c, owner}, nil
+	return &stream{c, o}, nil
 }
 func (g *group) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
-	l, e := g.pick()
+	c, o, e := openSession(g, ctx, func(ctx context.Context, p adapter.Outbound) (net.PacketConn, error) { return p.ListenPacket(ctx, d) })
 	if e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(l.ctx, cancel)
-	defer stop()
-	c, e := l.proxy.ListenPacket(ctx, d)
-	if e != nil {
-		return nil, e
-	}
-	if g.platform.Generation(l.id) != l.generation {
-		c.Close()
-		return nil, unavailable
-	}
-	owner, e := l.track(c, true)
-	if e != nil {
-		return nil, e
-	}
-	return &packets{c, owner}, nil
+	return &packets{c, o}, nil
 }
 func (g *group) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	if stage != adapter.StartStateStarted {
@@ -273,30 +278,42 @@ func (g *group) run(l *link, done chan struct{}) {
 	l.proxy = proxy
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
+	hosts := probeHosts(g.platform.ProbeHosts())
+	failures := 0
 	var next time.Time
 	state := "checking"
 	for l.ctx.Err() == nil {
-		if time.Now().After(next) || (state == "ready" && l.failed.Load()) {
+		if time.Now().After(next) || (g.isReady(l) && l.failed.Load()) {
 			g.mu.Lock()
 			if l.failed.Swap(false) {
 				g.ready[l.id] = nil
 				state = "checking"
 			}
 			g.mu.Unlock()
-			ok := probe(l) && !l.failed.Load()
+			report("checking")
+			reason := checkHosts(l.ctx, hosts, func(ctx context.Context, host string) string { return probe(ctx, l, host) }, func(reason string) { report("fallback:" + reason) })
+			if l.failed.Load() && reason == "" {
+				reason = "server"
+			}
+			if g.platform.Generation(l.id) != l.generation {
+				return
+			}
 			g.mu.Lock()
 			if l.ctx.Err() != nil {
 				g.mu.Unlock()
 				return
 			}
-			if ok {
+			if reason == "" {
+				failures = 0
 				g.ready[l.id] = l
 				state = "ready"
 				next = time.Now().Add(time.Minute)
 			} else {
 				g.ready[l.id] = nil
-				state = "failed"
-				next = time.Now().Add(15 * time.Second)
+				failures++
+				delay := retryDelay(failures)
+				state = fmt.Sprintf("retry:%s:%d:%d", reason, failures, delay)
+				next = time.Now().Add(time.Duration(delay) * time.Second)
 			}
 			g.mu.Unlock()
 		}
@@ -309,17 +326,4 @@ func (g *group) run(l *link, done chan struct{}) {
 	}
 }
 
-// A TLS handshake verifies an end-to-end path even for lazy proxy handshakes.
-func probe(l *link) bool {
-	ctx, cancel := context.WithTimeout(l.ctx, 10*time.Second)
-	defer cancel()
-	const host = "www.gstatic.com"
-	c, err := l.proxy.DialContext(ctx, "tcp", M.ParseSocksaddrHostPort(host, 443))
-	if err != nil {
-		return false
-	}
-	defer c.Close()
-	deadline, _ := ctx.Deadline()
-	c.SetDeadline(deadline)
-	return tls.Client(c, &tls.Config{ServerName: host}).HandshakeContext(ctx) == nil
-}
+func (g *group) isReady(l *link) bool { g.mu.Lock(); defer g.mu.Unlock(); return g.ready[l.id] == l }

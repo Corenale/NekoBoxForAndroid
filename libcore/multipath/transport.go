@@ -3,6 +3,7 @@ package multipath
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
@@ -48,7 +49,10 @@ func (t *transport) control(_, _ string, c syscall.RawConn) error {
 	}); err != nil {
 		return err
 	}
-	return bindErr
+	if bindErr != nil {
+		return fmt.Errorf("%w: %w", errBind, bindErr)
+	}
+	return nil
 }
 func (t *transport) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
 	if d != t.endpoint || d.Port == 0 || (network != "tcp" && network != "udp") {
@@ -63,7 +67,7 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 		result, err := t.platform.ResolveEndpoint(d.Fqdn, l.id, l.generation)
 		if err != nil {
 			l.failed.Store(true)
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errDNS, err)
 		}
 		addresses = strings.Fields(result)
 	}
@@ -89,7 +93,7 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 	if ctx.Err() == nil {
 		l.failed.Store(true)
 	}
-	return nil, last
+	return nil, fmt.Errorf("%w: %w", errServer, last)
 }
 func (t *transport) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
 	return nil, errors.New("unconnected endpoint sockets are forbidden")

@@ -56,6 +56,7 @@ class MultiPathLinkTest {
         assertEquals(generation, wifi.generation)
         assertTrue(wifi.ready)
         wifi.report("retry:timeout:1:2", 1, 105, 310, 2000)
+        wifi.report("stats", 1, 105, 310, 2500)
         assertEquals(4000L, wifi.retryAt)
         assertFalse(wifi.ready)
         wifi.lost(8L)

@@ -140,7 +140,7 @@ internal fun GlobalSettingsGroupScreen(
                                     ?.setPrimaryClip(android.content.ClipData.newPlainText("MultiPath", journal))
                             }) { androidx.compose.material3.Text(stringResource(R.string.mp_copy)) }
                         }
-                        }
+                    }
                 }
                 GlobalSettingKind.TEXT -> {
                     val value = strings[item.key].orEmpty()
@@ -517,6 +517,7 @@ private fun multiPathSummary(
     journal: (String) -> Unit,
 ): String {
     var rows by remember { mutableStateOf(emptyList<List<String>>()) }
+    var sampledAt by remember { mutableStateOf(System.currentTimeMillis()) }
     var rates by remember { mutableStateOf(List(4) { 0.0 }) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(owner) {
@@ -528,6 +529,7 @@ private fun multiPathSummary(
                 val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching { service?.multiPathStatus }.getOrNull().orEmpty()
                 }.split(';')
+                sampledAt = System.currentTimeMillis()
                 journal(snapshot.getOrNull(2).orEmpty())
                 rows = snapshot.take(2).map { it.split(',') }
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -565,7 +567,7 @@ private fun multiPathSummary(
         val time = if (success > 0) java.text.DateFormat.getTimeInstance().format(java.util.Date(success)) else "—"
         summary += "\n" + stringResource(R.string.mp_history, time, row[9])
         if (row[6].isNotBlank()) summary += "\n" + stringResource(R.string.mp_error, stringResource(mpLabel(row[6])), row[7])
-        if (row[8] != "0") summary += " · " + stringResource(R.string.mp_wait, ((row[8].toLong() - System.currentTimeMillis() + 999) / 1000).coerceAtLeast(0))
+        if (row[8] != "0") summary += " · " + stringResource(R.string.mp_wait, ((row[8].toLong() - sampledAt + 999) / 1000).coerceAtLeast(0))
     }
     return summary + "\n" + stringResource(R.string.mp_total, size(total))
 }

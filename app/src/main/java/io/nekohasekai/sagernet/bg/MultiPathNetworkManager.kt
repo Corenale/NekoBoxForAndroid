@@ -133,7 +133,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         val slot = slots[channel]
         if (!closed && slot.generation == generation && generation > 0) {
             slot.report(state, active, up, down, System.currentTimeMillis())
-            record()
+            if (state != "stats") record()
         }
     }
 

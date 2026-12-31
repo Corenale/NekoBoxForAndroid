@@ -42,6 +42,8 @@ func classify(err error, handshake bool) string {
 	var timeout net.Error
 	var cert *tls.CertificateVerificationError
 	var unknown x509.UnknownAuthorityError
+	var header tls.RecordHeaderError
+	var alert tls.AlertError
 	switch {
 	case errors.Is(err, errBind):
 		return "bind"
@@ -51,7 +53,7 @@ func classify(err error, handshake bool) string {
 		return "timeout"
 	case errors.Is(err, errServer):
 		return "server"
-	case errors.As(err, &cert) || errors.As(err, &unknown):
+	case errors.As(err, &cert) || errors.As(err, &unknown) || errors.As(err, &header) || errors.As(err, &alert):
 		return "tls"
 	case handshake:
 		return "resource"
@@ -82,7 +84,9 @@ func checkHosts(ctx context.Context, hosts []string, try func(context.Context, s
 func probe(ctx context.Context, l *link, host string) string {
 	c, err := l.proxy.DialContext(ctx, "tcp", M.ParseSocksaddrHostPort(host, 443))
 	if err != nil {
-		return classify(err, false)
+		// A proxy can reject a specific target during DialContext. Only a
+		// tagged endpoint error proves that another target cannot help.
+		return classify(err, true)
 	}
 	defer c.Close()
 	deadline, _ := ctx.Deadline()

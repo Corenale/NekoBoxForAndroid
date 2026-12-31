@@ -245,6 +245,11 @@ func (g *group) watch(ctx context.Context, id int32) {
 		if current != nil && current.generation != gen {
 			retire()
 		}
+		// Keep sampling during slow probes, independently of probe completion.
+		if current != nil {
+			s := current.stats
+			g.platform.Report(id, gen, "stats", s.active.Load(), s.up.Load(), s.down.Load())
+		}
 		if gen > 0 && current == nil {
 			current = newLink(ctx, id, gen, &g.stats[id])
 			done = make(chan struct{})
@@ -316,8 +321,8 @@ func (g *group) run(l *link, done chan struct{}) {
 				next = time.Now().Add(time.Duration(delay) * time.Second)
 			}
 			g.mu.Unlock()
+			report(state)
 		}
-		report(state)
 		select {
 		case <-l.ctx.Done():
 			return

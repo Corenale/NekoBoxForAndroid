@@ -22,6 +22,7 @@ internal class MultiPathLink<T>(val transport: Int) {
         active = connections
         up = maxOf(up, sent)
         down = maxOf(down, received)
+        if (state == "stats") return
         val parts = state.split(':')
         val next = parts.first()
         if (next == status) return

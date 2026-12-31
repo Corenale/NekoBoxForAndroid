@@ -202,6 +202,8 @@ class BaseService {
         override val coroutineContext = Dispatchers.Main.immediate + Job()
 
         override fun getMultiPathStatus() = DataStore.vpnService?.multiPath?.snapshot().orEmpty()
+        override fun multiPathDashboard(epoch: Long, after: Long, action: Int) =
+            DataStore.vpnService?.multiPath?.dashboard(epoch, after, action).orEmpty()
 
         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
         override fun getProfileName(): String = data?.proxy?.displayProfileName ?: "Idle"

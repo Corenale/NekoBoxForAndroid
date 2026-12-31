@@ -75,6 +75,7 @@
   "enableDnsRouting": "converted or consumed by export",
   "enableFakeDns": "converted or consumed by export",
   "enableGroupUpdateDialog": "converted or consumed by export",
+  "enableMultiPath": "reported unsupported when stored",
   "enableTLSFragment": "reported unsupported when stored",
   "exclaveFragmentForDirect": "reported unsupported when stored",
   "exclaveFragmentMethod": "reported unsupported when stored",

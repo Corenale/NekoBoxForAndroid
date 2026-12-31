@@ -27,6 +27,7 @@ internal data class VpnTunPlan(
     val bypassApplications: Boolean?,
     val applications: List<String>,
     val httpProxy: VpnHttpProxyPlan?,
+    val fullCapture: Boolean = false,
 )
 
 internal data class VpnHttpProxyPlan(
@@ -43,6 +44,23 @@ class VpnService :
         private const val VPN_NETWORK_TEARDOWN_POLL_MS = 100L
     }
 
+    @Volatile
+    internal var multiPath: MultiPathNetworkManager? = null
+        private set
+
+    override suspend fun prepareService() {
+        if (DataStore.enableMultiPath) {
+            multiPath = MultiPathNetworkManager(this)
+            multiPath?.start()
+        }
+    }
+
+    private fun stopMultiPath() {
+        multiPath?.close()
+        multiPath = null
+    }
+
+    @Volatile
     var conn: ParcelFileDescriptor? = null
 
     private var metered = false
@@ -67,6 +85,7 @@ class VpnService :
     }
 
     override fun finalizeProcessCleanup(retainTun: Boolean) {
+        stopMultiPath()
         if (retainTun && conn != null) {
             reuseTunOnNextOpen = true
             Logs.d("Retaining Android VPN file descriptor for in-process restart")
@@ -159,8 +178,13 @@ class VpnService :
         plan.dnsServers.forEach(builder::addDnsServer)
 
         // route ranges flattened by sing-box BuildAutoRouteRanges(true)
-        plan.inet4Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
-        plan.inet6Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
+        if (multiPath != null) {
+            if (plan.inet4Address != null) builder.addRoute("0.0.0.0", 0)
+            if (plan.inet6Address != null) builder.addRoute("::", 0)
+        } else {
+            plan.inet4Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
+            plan.inet6Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
+        }
 
         updateUnderlyingNetwork(builder)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(metered)
@@ -244,7 +268,7 @@ class VpnService :
         }
 
         var httpProxyPlan: VpnHttpProxyPlan? = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && DataStore.appendHttpProxy && DataStore.requireProxyInVPN) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && multiPath == null && DataStore.appendHttpProxy && DataStore.requireProxyInVPN) {
             val proxyHost =
                 when {
                     isPureIpAddress(DataStore.mixedListener) -> DataStore.mixedListener
@@ -269,6 +293,7 @@ class VpnService :
             bypassApplications = effectiveBypass,
             applications = effectiveApplications,
             httpProxy = httpProxyPlan,
+            fullCapture = multiPath != null,
         )
         if (reuseTunOnNextOpen &&
             ServiceLifecyclePolicy.isTunReuseEligible(data.activeRestartCause) &&
@@ -297,7 +322,7 @@ class VpnService :
 
     fun updateUnderlyingNetwork(builder: Builder? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-            val networks = SagerNet.underlyingNetwork?.let { arrayOf(it) } ?: emptyArray()
+            val networks = multiPath?.networks() ?: SagerNet.underlyingNetwork?.let { arrayOf(it) } ?: emptyArray()
             if (builder != null) builder.setUnderlyingNetworks(networks)
             else setUnderlyingNetworks(networks)
         }
@@ -306,6 +331,7 @@ class VpnService :
     override fun onRevoke() = stopRunner()
 
     override fun onDestroy() {
+        stopMultiPath()
         closeTunConnection()
         DataStore.vpnService = null
         super.onDestroy()

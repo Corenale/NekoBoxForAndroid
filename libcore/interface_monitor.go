@@ -35,6 +35,7 @@ type platformNetworkInterface struct {
 }
 
 type interfaceMonitor struct {
+	aggregate        bool
 	access           sync.Mutex
 	callbacks        list.List[tun.DefaultInterfaceUpdateCallback]
 	defaultInterface *control.Interface
@@ -59,6 +60,12 @@ func newInterfaceMonitor() *interfaceMonitor {
 }
 
 func (m *interfaceMonitor) Start() error {
+	// The logical outbound owns reachability. A default-network callback here
+	// would close all sessions, including those on the surviving transport.
+	if m.aggregate {
+		m.defaultInterface = buildDefaultControlInterface(platformDefaultInterface{Name: "multipath", Index: -1})
+		return nil
+	}
 	currentPlatformNetworkState.access.Lock()
 	currentPlatformNetworkState.monitors[m] = struct{}{}
 	current := buildDefaultControlInterface(currentPlatformNetworkState.defaultInterface)

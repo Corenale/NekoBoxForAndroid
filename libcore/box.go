@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"libcore/dashboard"
 	"libcore/device"
+	"libcore/multipath"
 	"log"
 	"os"
 	"runtime"
@@ -199,8 +200,9 @@ func newSingBoxInstanceWithRoutingPathsContext(
 
 	// create box context
 	ctx, cancel := context.WithCancel(parentCtx)
+	outboundRegistry := nekoboxAndroidOutboundRegistry()
 	ctx = box.Context(ctx,
-		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
+		nekoboxAndroidInboundRegistry(), outboundRegistry, nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
 		nekoboxAndroidCertificateProviderRegistry(),
 	)
@@ -210,6 +212,7 @@ func newSingBoxInstanceWithRoutingPathsContext(
 	}
 	ctx = filemanager.WithDefault(ctx, workingPath, tempPath, os.Getuid(), os.Getgid())
 	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{
+		multiPath:     ctx.Value(multiPathKey{}) != nil,
 		forTest:       forTest,
 		strictProtect: strictProtect,
 	})
@@ -220,6 +223,13 @@ func newSingBoxInstanceWithRoutingPathsContext(
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	if mp, ok := ctx.Value(multiPathKey{}).(multiPathConfig); ok {
+		multipath.Configure(ctx, &options, outboundRegistry, mp.platform, mp.selected)
+		if len(options.Inbounds) != 1 {
+			cancel()
+			return nil, errors.New("MultiPath requires exactly one Android TUN")
+		}
 	}
 	options.Certificate = currentCertificateOptions()
 	err = validateByeDPIOptions(options)

@@ -310,6 +310,7 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var coreRecoveryExpectedStop by configurationStore.boolean(Key.CORE_RECOVERY_EXPECTED_STOP) { true }
     var overloadWatchdog by configurationStore.boolean(Key.OVERLOAD_WATCHDOG) { false }
     var memoryLimit by configurationStore.stringToLong(Key.MEMORY_LIMIT) { 0L }
+    var enableMultiPath by configurationStore.boolean(Key.MULTIPATH) { false }
     var acquireWakeLock by configurationStore.boolean(Key.ACQUIRE_WAKE_LOCK)
     var hideFromRecentApps by configurationStore.boolean(Key.HIDE_FROM_RECENT_APPS)
 

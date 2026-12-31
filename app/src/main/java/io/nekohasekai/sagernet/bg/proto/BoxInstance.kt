@@ -43,6 +43,7 @@ abstract class BoxInstance(
     val externalInstances = hashMapOf<Int, AbstractInstance>()
     open lateinit var processes: GuardedProcessPool
     private var cacheFiles = ArrayList<File>()
+    private val multiPath get() = ((this as? ProxyInstance)?.service as? io.nekohasekai.sagernet.bg.VpnService)?.multiPath
     protected open val syncMasqueCache = true
     var configNormalizationViolations: List<String> = emptyList()
         private set
@@ -63,7 +64,17 @@ abstract class BoxInstance(
                     normalizeResult.getViolation(index)
                 }
         }
-        box = if (config.routingAssetsPath != null && config.routingCachePath != null) {
+        val manager = multiPath
+        box = if (manager != null) {
+            Libcore.newMultiPathBox(
+                config.config,
+                LocalResolverImpl,
+                config.routingAssetsPath.orEmpty(),
+                config.routingCachePath.orEmpty(),
+                config.profileTagMap[profile.id].orEmpty(),
+                manager,
+            )
+        } else if (config.routingAssetsPath != null && config.routingCachePath != null) {
             Libcore.newSingBoxInstanceWithPaths(
                 config.config,
                 LocalResolverImpl,
@@ -111,6 +122,7 @@ abstract class BoxInstance(
 
     open suspend fun init() {
         buildConfig()
+        if (multiPath != null) return loadConfig()
         if (syncMasqueConfigFromCache(disableRecreate = false, respectRecreate = true)) {
             buildConfig()
         }
@@ -142,6 +154,11 @@ abstract class BoxInstance(
     }
 
     override fun launch() {
+        if (multiPath != null) {
+            Libcore.enableMemoryLimit(calculateLibcoreMemoryLimit(DataStore.memoryLimit))
+            box.start()
+            return
+        }
         // TODO move, this is not box
         val cacheDir = File(SagerNet.application.cacheDir, "tmpcfg")
         cacheDir.mkdirs()

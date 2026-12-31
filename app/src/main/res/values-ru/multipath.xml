@@ -1,0 +1,15 @@
+<resources>
+    <string name="mp_title">Включить MultiPath (эксперимент)</string>
+    <string name="mp_warning">Расходует мобильный трафик и быстрее разряжает батарею. Перезапустите VPN для применения. Обеим сетям нужны совместимый профиль VPN и удалённый DNS. Маршруты Direct пойдут через VPN.</string>
+    <string name="mp_wifi">Wi-Fi</string>
+    <string name="mp_mobile">Мобильная сеть</string>
+    <string name="mp_off">MultiPath не запущен</string>
+    <string name="mp_ready">VPN готов</string>
+    <string name="mp_checking">Проверка VPN</string>
+    <string name="mp_missing">Нет сети</string>
+    <string name="mp_invalid">Интернет не подтверждён или сеть приостановлена</string>
+    <string name="mp_denied">Доступ к сети запрещён</string>
+    <string name="mp_failed">Проверка VPN не пройдена</string>
+    <string name="mp_unsupported">Несовместимый профиль или настройки</string>
+    <string name="mp_counts">Активно %1$s · ↑ %2$s Б · ↓ %3$s Б</string>
+</resources>

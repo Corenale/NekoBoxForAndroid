@@ -1,0 +1,15 @@
+<resources>
+    <string name="mp_title">Enable MultiPath (experimental)</string>
+    <string name="mp_warning">Uses mobile data and extra battery. Apply by restarting the VPN. Both networks require a supported VPN profile and remote DNS. Direct routes use the VPN.</string>
+    <string name="mp_wifi">Wi-Fi</string>
+    <string name="mp_mobile">Mobile data</string>
+    <string name="mp_off">MultiPath inactive</string>
+    <string name="mp_ready">VPN ready</string>
+    <string name="mp_checking">Checking VPN</string>
+    <string name="mp_missing">No network</string>
+    <string name="mp_invalid">Internet unvalidated or suspended</string>
+    <string name="mp_denied">Network request blocked</string>
+    <string name="mp_failed">VPN check failed</string>
+    <string name="mp_unsupported">Unsupported profile or configuration</string>
+    <string name="mp_counts">Active %1$s · ↑ %2$s B · ↓ %3$s B</string>
+</resources>

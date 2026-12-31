@@ -47,6 +47,7 @@ internal class GlobalSettingsController(
     }
 
     fun isVisible(key: String): Boolean = when (key) {
+        Key.MULTIPATH -> DataStore.serviceMode == Key.MODE_VPN
         "configureCustomTheme" -> DataStore.appTheme == Theme.CUSTOM && CustomTheme.isSupported
         Key.CONFIGURE_TOOLBAR_LAYOUT -> DataStore.useToolbar
         Key.TPROXY_TETHERING -> DataStore.serviceMode == Key.MODE_TPROXY
@@ -210,6 +211,7 @@ internal class GlobalSettingsController(
 
     private companion object {
         val RELOAD_KEYS = setOf(
+            Key.MULTIPATH,
             "realityHybridBehavior",
             Key.TPROXY_TETHERING,
             Key.SPEED_INTERVAL, Key.PROFILE_TRAFFIC_UPDATE_INTERVAL, Key.TUN_UNRECOGNIZED_TRAFFIC,

@@ -201,6 +201,8 @@ class BaseService {
 
         override val coroutineContext = Dispatchers.Main.immediate + Job()
 
+        override fun getMultiPathStatus() = DataStore.vpnService?.multiPath?.snapshot().orEmpty()
+
         override fun getState(): Int = (data?.state ?: State.Idle).ordinal
         override fun getProfileName(): String = data?.proxy?.displayProfileName ?: "Idle"
 
@@ -694,6 +696,7 @@ class BaseService {
         }
 
         fun canReloadSelector(selectedProxy: Long = DataStore.selectedProxy): Boolean {
+            if (this is VpnService && (multiPath != null || DataStore.enableMultiPath)) return false
             if (this is TProxyService) return false // Capture options require transactional replacement.
             if ((data.proxy?.config?.selectorGroupId ?: -1L) < 0) return false
             val ent = AppData.profiles.getById(selectedProxy) ?: return false
@@ -1170,6 +1173,7 @@ class BaseService {
         var upstreamInterfaceName: String?
 
         suspend fun preInit() {
+            if (this is VpnService && multiPath != null) return
             val networkChangeRecoveryPolicy = NetworkChangeRecoveryPolicy()
             val recovery = data.connectionRecovery
 
@@ -1231,7 +1235,7 @@ class BaseService {
                 wakeLock = null
             }
 
-            if (DataStore.acquireWakeLock) {
+            if (DataStore.acquireWakeLock || (this is VpnService && multiPath != null)) {
                 acquireWakeLock()
                 data.notification?.postNotificationWakeLockStatus(true)
             } else {

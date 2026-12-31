@@ -51,4 +51,5 @@ interface ISagerNetService {
   void stopCoreProfiling();
   void writeCoreProfilerSnapshot(String outputDir);
   void deleteCoreProfilerSnapshot();
+  String getMultiPathStatus();
 }

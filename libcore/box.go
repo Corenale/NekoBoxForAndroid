@@ -212,6 +212,7 @@ func newSingBoxInstanceWithRoutingPathsContext(
 	}
 	ctx = filemanager.WithDefault(ctx, workingPath, tempPath, os.Getuid(), os.Getgid())
 	service.MustRegister[adapter.PlatformInterface](ctx, &boxPlatformInterfaceWrapper{
+		multiPath:     ctx.Value(multiPathKey{}) != nil,
 		forTest:       forTest,
 		strictProtect: strictProtect,
 	})

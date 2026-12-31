@@ -109,6 +109,7 @@ class NativeInterface : BoxPlatformInterface, NB4AInterface {
     //  libbox interface
 
     override fun autoDetectInterfaceControl(fd: Int) {
+        check(DataStore.vpnService?.multiPath == null) { "MultiPath requires a classified VPN transport" }
         if (DataStore.serviceMode == Key.MODE_TPROXY) {
             if (SagerNet.application.process.endsWith(":bg")) {
                 Libcore.tProxyProtect(fd)

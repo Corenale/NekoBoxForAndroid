@@ -28,6 +28,7 @@ type boxPlatformInterfaceWrapper struct {
 	myTunAddress  []netip.Addr
 	forTest       bool
 	strictProtect bool
+	multiPath     bool
 }
 
 func (w *boxPlatformInterfaceWrapper) ReadWIFIState(context.Context) adapter.WIFIState {
@@ -52,6 +53,9 @@ func (w *boxPlatformInterfaceWrapper) UsePlatformAutoDetectInterfaceControl() bo
 }
 
 func (w *boxPlatformInterfaceWrapper) AutoDetectInterfaceControl(fd int) error {
+	if w.multiPath {
+		return fmt.Errorf("unclassified MultiPath socket")
+	}
 	// UI tests bind locally, without contacting the active service/root broker.
 	if !isBgProcess {
 		return intfBox.AutoDetectInterfaceControl(int32(fd))
@@ -116,6 +120,9 @@ func (w *boxPlatformInterfaceWrapper) UsePlatformDefaultInterfaceMonitor() bool 
 }
 
 func (w *boxPlatformInterfaceWrapper) CreateDefaultInterfaceMonitor(l logger.Logger) tun.DefaultInterfaceMonitor {
+	if w.multiPath {
+		return &interfaceMonitor{aggregate: true}
+	}
 	return newInterfaceMonitor()
 }
 

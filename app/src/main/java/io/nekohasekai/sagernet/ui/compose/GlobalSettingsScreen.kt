@@ -1,5 +1,6 @@
 package io.nekohasekai.sagernet.ui.compose
 
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.annotation.ArrayRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -121,13 +122,23 @@ internal fun GlobalSettingsGroupScreen(
                 when (item.kind) {
                 GlobalSettingKind.SWITCH -> {
                     val checked = switches[item.key] == true
-                    ProfileSwitchRow(item.icon, item.title, checked,
-                        if (item.key == Key.MULTIPATH && checked) multiPathSummary(multiPathService) else item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
-                        dynamicSummary = item.fixedSummary == 0) { value ->
-                        if (validateChange(item.key, value.toString())) {
-                            switches[item.key] = value
-                            store.putBoolean(item.key, value)
-                            onChanged(item.key)
+                    androidx.compose.foundation.layout.Column {
+                        var journal by remember { mutableStateOf("") }
+                        val context = LocalContext.current
+                        ProfileSwitchRow(item.icon, item.title, checked,
+                            if (item.key == Key.MULTIPATH && checked) multiPathSummary(multiPathService) { journal = it } else item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
+                            dynamicSummary = item.fixedSummary == 0) { value ->
+                            if (validateChange(item.key, value.toString())) {
+                                switches[item.key] = value
+                                store.putBoolean(item.key, value)
+                                onChanged(item.key)
+                            }
+                        }
+                        if (item.key == Key.MULTIPATH && checked && journal.isNotEmpty()) {
+                            androidx.compose.material3.TextButton(onClick = {
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("MultiPath", journal))
+                            }) { androidx.compose.material3.Text(stringResource(R.string.mp_copy)) }
                         }
                     }
                 }
@@ -385,6 +396,7 @@ private val GLOBAL_SETTINGS: Map<String, List<GlobalSettingItem>> = mapOf(
         text("udpNatMax", R.drawable.ic_baseline_tune_24, R.string.udp_nat_max),
         sw("meteredNetwork", R.drawable.ic_device_data_usage, R.string.metered, R.string.metered_summary),
         sw(Key.MULTIPATH, R.drawable.ic_baseline_call_split_24, R.string.mp_title, R.string.mp_warning),
+        text(Key.MP_HOSTS, R.drawable.baseline_public_24, R.string.mp_hosts),
         sw("acquireWakeLock", R.drawable.baseline_developer_board_24, R.string.acquire_wake_lock, R.string.acquire_wake_lock_summary),
         list("trafficFragmentation", R.drawable.ic_baseline_call_split_24, R.string.traffic_fragmentation, R.array.traffic_fragmentation_entry, R.array.traffic_fragmentation_value),
         text("fragmentLength", R.drawable.ic_baseline_format_align_left_24, R.string.fragment_length),
@@ -500,36 +512,82 @@ private val GLOBAL_SETTINGS: Map<String, List<GlobalSettingItem>> = mapOf(
 )
 
 @Composable
-private fun multiPathSummary(currentService: () -> io.nekohasekai.sagernet.aidl.ISagerNetService?): String {
-    var rows by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            val service = currentService()
-            val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { service?.multiPathStatus }.getOrNull().orEmpty()
+private fun multiPathSummary(
+    currentService: () -> io.nekohasekai.sagernet.aidl.ISagerNetService?,
+    journal: (String) -> Unit,
+): String {
+    var rows by remember { mutableStateOf(emptyList<List<String>>()) }
+    var sampledAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    var rates by remember { mutableStateOf(List(4) { 0.0 }) }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            var previous = emptyList<Long>()
+            var last = 0L
+            while (true) {
+                val service = currentService()
+                val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { service?.multiPathStatus }.getOrNull().orEmpty()
+                }.split(';')
+                sampledAt = System.currentTimeMillis()
+                journal(snapshot.getOrNull(2).orEmpty())
+                rows = snapshot.take(2).map { it.split(',') }
+                val now = android.os.SystemClock.elapsedRealtime()
+                val counts = rows.flatMap { row -> (2..3).map { row.getOrNull(it)?.toLongOrNull() ?: 0L } }
+                rates = counts.mapIndexed { i, n ->
+                    (n - (previous.getOrNull(i) ?: n)).coerceAtLeast(0) * 0.008 / (now - last).coerceAtLeast(1)
+                }
+                previous = counts
+                last = now
+                delay(1000)
             }
-            rows = snapshot.split(';')
-            delay(1_000)
         }
     }
-    var text = stringResource(R.string.mp_warning)
-    for (index in 0..1) {
-        val fields = rows.getOrNull(index).orEmpty().split(',')
-        val state = when (fields.first()) {
-            "ready" -> R.string.mp_ready
-            "checking" -> R.string.mp_checking
-            "missing" -> R.string.mp_missing
-            "invalid" -> R.string.mp_invalid
-            "denied" -> R.string.mp_denied
-            "unsupported" -> R.string.mp_unsupported
-            "failed" -> R.string.mp_failed
-            else -> R.string.mp_off
-        }
-        val name = stringResource(if (index == 0) R.string.mp_wifi else R.string.mp_mobile)
-        text += "\n$name · " + stringResource(state)
-        if (fields.size == 4) {
-            text += "\n" + stringResource(R.string.mp_counts, fields[1], fields[2], fields[3])
-        }
+    val units = stringResource(R.string.mp_units).split(',')
+    fun size(bytes: Long): String {
+        var value = bytes.toDouble()
+        var i = 0
+        while (value >= 1024 && i < 3) { value /= 1024; i++ }
+        return "%.1f %s".format(value, units[i])
     }
-    return text
+    var summary = stringResource(R.string.mp_warning)
+    var total = 0L
+    for (i in 0..1) {
+        val row = rows.getOrNull(i).orEmpty()
+        summary += "\n" + stringResource(if (i == 0) R.string.mp_wifi else R.string.mp_mobile)
+        summary += " · " + stringResource(mpLabel(row.firstOrNull()))
+        if (row.size < 10) continue
+        if (row[4] != row[0]) summary += " · " + stringResource(mpLabel(row[4]))
+        val up = row[2].toLong()
+        val down = row[3].toLong()
+        total += up + down
+        summary += "\n" + stringResource(R.string.mp_counts, row[1], size(up), size(down))
+        summary += "\n" + stringResource(R.string.mp_speed, rates[2*i], rates[2*i+1])
+        val success = row[5].toLong()
+        val time = if (success > 0) java.text.DateFormat.getTimeInstance().format(java.util.Date(success)) else "—"
+        summary += "\n" + stringResource(R.string.mp_history, time, row[9])
+        if (row[6].isNotBlank()) summary += "\n" + stringResource(R.string.mp_error, stringResource(mpLabel(row[6])), row[7])
+        if (row[8] != "0") summary += " · " + stringResource(R.string.mp_wait, ((row[8].toLong() - sampledAt + 999) / 1000).coerceAtLeast(0))
+    }
+    return summary + "\n" + stringResource(R.string.mp_total, size(total))
+}
+
+private fun mpLabel(code: String?) = when (code) {
+    "ready" -> R.string.mp_ready
+    "checking" -> R.string.mp_checking
+    "missing" -> R.string.mp_missing
+    "denied" -> R.string.mp_denied
+    "unsupported" -> R.string.mp_unsupported
+    "connected" -> R.string.mp_connected
+    "validated" -> R.string.mp_validated
+    "unvalidated" -> R.string.mp_unvalidated
+    "suspended" -> R.string.mp_suspended
+    "dns" -> R.string.mp_dns
+    "bind" -> R.string.mp_bind
+    "server" -> R.string.mp_server
+    "resource" -> R.string.mp_resource
+    "tls" -> R.string.mp_tls
+    "timeout" -> R.string.mp_timeout
+    "retry" -> R.string.mp_retry
+    else -> R.string.mp_off
 }

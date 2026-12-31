@@ -175,6 +175,7 @@ object Key {
     const val HYSTERIA2_DISABLE_CHROME_PARROT = "hysteria2DisableChromeParrot"
 
     const val MULTIPATH = "enableMultiPath"
+    const val MP_HOSTS = "mpProbeHosts"
     const val ACQUIRE_WAKE_LOCK = "acquireWakeLock"
     const val HIDE_FROM_RECENT_APPS = "hideFromRecentApps"
     const val CONFIRM_PROFILE_DELETE = "confirmProfileDelete"

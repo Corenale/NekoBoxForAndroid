@@ -11,5 +11,25 @@
     <string name="mp_denied">Network request blocked</string>
     <string name="mp_failed">VPN check failed</string>
     <string name="mp_unsupported">Unsupported profile or configuration</string>
-    <string name="mp_counts">Active %1$s · ↑ %2$s B · ↓ %3$s B</string>
+    <string name="mp_counts">Active %1$s · ↑ %2$s · ↓ %3$s</string>
+    <string name="mp_connected">Connected</string>
+    <string name="mp_validated">Android validated</string>
+    <string name="mp_unvalidated">Internet unconfirmed by Android</string>
+    <string name="mp_suspended">Network suspended</string>
+    <string name="mp_dns">VPN endpoint DNS error</string>
+    <string name="mp_bind">Socket binding or protection failed</string>
+    <string name="mp_server">VPN server connection failed</string>
+    <string name="mp_resource">Probe target unreachable</string>
+    <string name="mp_tls">TLS verification failed</string>
+    <string name="mp_timeout">Timeout</string>
+    <string name="mp_retry">Awaiting retry</string>
+    <string name="mp_fallback">Checking backup target</string>
+    <string name="mp_hosts">VPN check hosts (2–3 domains separated by commas)</string>
+    <string name="mp_copy">Copy diagnostic log</string>
+    <string name="mp_units">B,KB,MB,GB</string>
+    <string name="mp_speed">↑ %1$.2f · ↓ %2$.2f Mbps</string>
+    <string name="mp_history">Last success %1$s · Reconnects %2$s</string>
+    <string name="mp_error">Last error %1$s · Consecutive failures %2$s</string>
+    <string name="mp_wait">Retry in %1$d s</string>
+    <string name="mp_total">Session total %1$s</string>
 </resources>

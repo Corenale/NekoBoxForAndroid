@@ -42,4 +42,31 @@ class MultiPathLinkTest {
         assertFalse(cell.capabilities(1L, true))
         assertEquals(0L, cell.generation)
     }
+
+    @Test
+    fun validationIsIndependentOfProbeAndSessionCounters() {
+        val wifi = MultiPathLink<Long>(1)
+        wifi.physical = "unvalidated"
+        wifi.available(8L, true)
+        val generation = wifi.generation
+        assertFalse(wifi.ready)
+        wifi.report("ready", 2, 100, 300, 1000)
+        wifi.physical = "validated"
+        wifi.capabilities(8L, true)
+        assertEquals(generation, wifi.generation)
+        assertTrue(wifi.ready)
+        wifi.report("retry:timeout:1:2", 1, 105, 310, 2000)
+        wifi.report("stats", 1, 105, 310, 2500)
+        assertEquals(4000L, wifi.retryAt)
+        assertFalse(wifi.ready)
+        wifi.lost(8L)
+        assertEquals(105L, wifi.up)
+        assertEquals(310L, wifi.down)
+        wifi.available(9L, true)
+        wifi.report("ready", 0, 105, 310, 5000)
+        assertEquals(1, wifi.reconnects)
+        assertEquals("timeout", wifi.error)
+        assertEquals(0, wifi.failures)
+        assertEquals(0L, wifi.retryAt)
+    }
 }

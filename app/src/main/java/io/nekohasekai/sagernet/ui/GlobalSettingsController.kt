@@ -47,7 +47,7 @@ internal class GlobalSettingsController(
     }
 
     fun isVisible(key: String): Boolean = when (key) {
-        Key.MULTIPATH -> DataStore.serviceMode == Key.MODE_VPN
+        Key.MULTIPATH, Key.MP_HOSTS -> DataStore.serviceMode == Key.MODE_VPN
         "configureCustomTheme" -> DataStore.appTheme == Theme.CUSTOM && CustomTheme.isSupported
         Key.CONFIGURE_TOOLBAR_LAYOUT -> DataStore.useToolbar
         Key.TPROXY_TETHERING -> DataStore.serviceMode == Key.MODE_TPROXY
@@ -81,6 +81,14 @@ internal class GlobalSettingsController(
 
     fun validateChange(key: String, value: String): Boolean {
         when (key) {
+            Key.MP_HOSTS -> if (value.isNotBlank()) {
+                val hosts = value.lowercase().split(',', ' ', '\n').filter { it.isNotBlank() }.distinct()
+                val domain = Regex("""[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+""")
+                if (hosts.size !in 2..3 || hosts.any { it.length > 253 || !domain.matches(it) }) {
+                    invalidValue()
+                    return false
+                }
+            }
             Key.MTU -> if (value.toIntOrNull() !in 200..9000) return false
             Key.UDP_NAT_MAX -> if (value.isNotEmpty() &&
                 (value.toLongOrNull()?.let { it in 0..UDP_NAT_MAX_VALUE } != true)) {
@@ -212,6 +220,7 @@ internal class GlobalSettingsController(
     private companion object {
         val RELOAD_KEYS = setOf(
             Key.MULTIPATH,
+            Key.MP_HOSTS,
             "realityHybridBehavior",
             Key.TPROXY_TETHERING,
             Key.SPEED_INTERVAL, Key.PROFILE_TRAFFIC_UPDATE_INTERVAL, Key.TUN_UNRECOGNIZED_TRAFFIC,

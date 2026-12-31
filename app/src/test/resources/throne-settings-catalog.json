@@ -107,6 +107,7 @@
   "mixedPassword": "converted or consumed by export",
   "mixedPort": "converted or consumed by export",
   "mixedUsername": "converted or consumed by export",
+  "mpProbeHosts": "reported unsupported when stored",
   "mtu": "converted or consumed by export",
   "networkChangeReconnect": "reported unsupported when stored",
   "networkChangeResetConnections": "converted or consumed by export",

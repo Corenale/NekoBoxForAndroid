@@ -17,7 +17,27 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     )
     private val cm = SagerNet.connectivity
     private val callbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
-    private var sequence = 0L
+    private val events = ArrayDeque<String>()
+    private var previous = listOf("", "")
+    private var anyReady: Boolean? = null
+
+    override fun probeHosts() = io.nekohasekai.sagernet.database.DataStore.mpProbeHosts
+
+    private fun event(code: String) {
+        if (events.size >= 128) events.removeFirst()
+        events.addLast("${System.currentTimeMillis()} $code")
+    }
+
+    private fun record() {
+        previous = slots.mapIndexed { index, slot ->
+            val key = "${slot.physical} generation=${slot.generation} ${slot.status} ${slot.error} failures=${slot.failures}"
+            if (key != previous[index]) event((if (index == 0) "Wi-Fi " else "Cellular ") + key)
+            key
+        }
+        val online = slots.any { it.ready }
+        if (online != anyReady) event(if (online) "VPN available" else "No available VPN channels")
+        anyReady = online
+    }
     private var closed = false
 
     @Synchronized
@@ -47,28 +67,38 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             }
             runCatching { cm.requestNetwork(request, cb) }
                 .onSuccess { callbacks.add(cb) }
-                .onFailure { slot.status = "denied,0,0,0" }
+                .onFailure { slot.status = "denied"; record() }
         }
     }
 
     @Synchronized
     private fun update(slot: MultiPathLink<Network>, network: Network, caps: NetworkCapabilities?, available: Boolean, lost: Boolean = false) {
         if (closed) return
+        if (!available && slot.network != network) return
+        val suspended = caps != null && Build.VERSION.SDK_INT >= 28 &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+        slot.physical = when {
+            lost -> "missing"
+            caps == null -> "connected"
+            suspended -> "suspended"
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "validated"
+            else -> "unvalidated"
+        }
         val valid = caps != null && caps.hasTransport(slot.transport) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-            (Build.VERSION.SDK_INT < 28 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))
+            !suspended
         val changed = when {
             lost -> slot.lost(network)
             available -> slot.available(network, valid)
             else -> slot.capabilities(network, valid)
         }
-        if (changed) publishNetworks()
+        if (changed) publishNetworks() else record()
     }
 
     private fun publishNetworks() {
+        record()
         if (vpn.conn != null) runCatching { vpn.updateUnderlyingNetwork() }
     }
 
@@ -101,11 +131,14 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     @Synchronized
     override fun report(channel: Int, generation: Long, state: String, active: Long, up: Long, down: Long) {
         val slot = slots[channel]
-        if (!closed && slot.generation == generation) slot.status = "$state,$active,$up,$down"
+        if (!closed && slot.generation == generation && generation > 0) {
+            slot.report(state, active, up, down, System.currentTimeMillis())
+            if (state != "stats") record()
+        }
     }
 
     @Synchronized
-    fun snapshot() = slots.joinToString(";") { it.status }
+    fun snapshot() = slots.joinToString(";") { it.snapshot() } + ";" + events.joinToString("\n")
 
     override fun close() {
         val registered = synchronized(this) {

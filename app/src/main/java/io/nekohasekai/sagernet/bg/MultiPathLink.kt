@@ -6,14 +6,62 @@ internal class MultiPathLink<T>(val transport: Int) {
         private set
     var generation = 0L
         private set
-    var status = "missing,0,0,0"
+    var status = "missing"
+    var physical = "missing"
+    var up = 0L
+    var down = 0L
+    var active = 0L
+    var lastSuccess = 0L
+    var error = ""
+    var failures = 0
+    var retryAt = 0L
+    var reconnects = 0
+    var ready = false
+
+    fun report(state: String, connections: Long, sent: Long, received: Long, now: Long) {
+        active = connections
+        up = maxOf(up, sent)
+        down = maxOf(down, received)
+        if (state == "stats") return
+        val parts = state.split(':')
+        val next = parts.first()
+        if (next == status) return
+        status = next
+        retryAt = 0
+        when (status) {
+            "ready" -> {
+                if (!ready && lastSuccess > 0) reconnects++
+                ready = true
+                failures = 0
+                lastSuccess = now
+            }
+            "fallback" -> error = parts[1]
+            "retry" -> {
+                ready = false
+                error = parts[1]
+                failures = parts[2].toInt()
+                retryAt = now + parts[3].toLong() * 1000
+            }
+            "unsupported" -> { ready = false; error = status }
+        }
+    }
+
+    fun snapshot() = listOf(status, active, up, down, physical, lastSuccess, error, failures, retryAt, reconnects).joinToString(",")
+
+    private fun retire() {
+        generation = 0
+        ready = false
+        active = 0
+        failures = 0
+        retryAt = 0
+    }
     private var sequence = 0L
-    private var validated = false
+    private var eligible = false
     private var blocked = false
 
     fun available(value: T, valid: Boolean): Boolean {
         if (value != network) {
-            generation = 0
+            retire()
             blocked = false
         }
         network = value
@@ -22,7 +70,7 @@ internal class MultiPathLink<T>(val transport: Int) {
 
     fun capabilities(value: T, valid: Boolean): Boolean {
         if (value != network) return false
-        validated = valid
+        eligible = valid
         return refresh()
     }
 
@@ -40,19 +88,20 @@ internal class MultiPathLink<T>(val transport: Int) {
 
     fun clear() {
         network = null
-        generation = 0
-        validated = false
+        retire()
+        eligible = false
         blocked = false
-        status = "missing,0,0,0"
+        physical = "missing"
+        status = physical
     }
 
     private fun refresh(): Boolean {
-        if (!validated || blocked) {
-            generation = 0
-            status = if (blocked) "denied,0,0,0" else "invalid,0,0,0"
+        if (!eligible || blocked) {
+            retire()
+            status = if (blocked) "denied" else physical
         } else if (generation == 0L) {
             generation = ++sequence
-            status = "checking,0,0,0"
+            status = "checking"
         } else return false
         return true
     }

@@ -7,18 +7,25 @@ runs:
       with:
         distribution: temurin
         java-version: '21'
-    - uses: android-actions/setup-android@v3
+    - id: sdk
+      uses: android-actions/setup-android@v3
       with:
-        packages: 'platform-tools platforms;android-37 build-tools;36.0.0 ndk;27.3.13750724'
+        packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;27.3.13750724'
         log-accepted-android-sdk-licenses: false
-    - uses: actions/setup-go@v6
+    - id: golang
+      uses: actions/setup-go@v6
       with:
         go-version: '1.27.3'
         cache: false
-    - uses: actions/setup-node@v6
+    - id: node
+      uses: actions/setup-node@v6
       with:
         node-version: '24.22.3'
         package-manager-cache: false
+    - name: Report failed tool installation
+      if: failure()
+      shell: bash
+      run: echo "::error::Android=${{ steps.sdk.outcome }} Go=${{ steps.golang.outcome }} Node=${{ steps.node.outcome }}"
     - name: Select NDK and native inputs
       shell: bash
       id: sources
@@ -37,11 +44,13 @@ runs:
       if: steps.native.outputs.cache-hit != 'true'
       shell: bash
       run: |
+        echo "::notice::$(go version) $(node -v) $ANDROID_NDK_HOME"
         targets=aarch64-linux-android
         if [[ ${PLUS_ARM64_ONLY:-0} != 1 ]]; then
           targets+=,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
         fi
         rustup toolchain install 1.97.0 --profile minimal --target "$targets"
+        echo "::notice::Rust targets installed"
         ./run lib core 2> >(tee "$RUNNER_TEMP/core.log" >&2)
     - name: Report compiler diagnostics
       if: failure()

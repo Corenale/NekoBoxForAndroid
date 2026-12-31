@@ -66,7 +66,7 @@ private class Feed {
     var connected by mutableStateOf(false)
     var action by mutableIntStateOf(0)
 
-    suspend fun update(service: ISagerNetService?, compact: Boolean) {
+    suspend fun update(service: ISagerNetService?, compact: Boolean, savedHosts: Int) {
         val old = data
         val command = action
         action = 0
@@ -89,7 +89,7 @@ private class Feed {
             MpPoint(cells.first().toLong(), cells.drop(1).map(String::toDouble))
         }
         data = Dashboard(h[0].toLong(), epoch, now, listOf(h[3].toDouble(), h[4].toDouble()),
-            h[5].toBoolean(), (1..2).map { Channel(parts[it].split(',')) },
+            h[5].toInt() != savedHosts, (1..2).map { Channel(parts[it].split(',')) },
             (points + added).takeLast(900).dropWhile { now - it.time > 900000 },
             parts[4].lines().filter { it.isNotBlank() })
     }
@@ -109,13 +109,15 @@ private class Feed {
 }
 
 @Composable
-private fun rememberFeed(service: ServiceProvider, compact: Boolean = false): Feed {
+private fun rememberFeed(service: ServiceProvider, compact: Boolean = false, paused: Boolean = false): Feed {
     val feed = remember { Feed() }
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(owner) {
+    LaunchedEffect(owner, paused) {
+        if (paused) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val savedHosts = withContext(Dispatchers.IO) { DataStore.mpProbeHosts.hashCode() }
             while (true) {
-                feed.update(service(), compact)
+                feed.update(service(), compact, savedHosts)
                 delay(1000)
             }
         }
@@ -163,7 +165,7 @@ private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: ServiceProvider, menu: () -> Unit) {
-    val feed = rememberFeed(service)
+    val feed = rememberFeed(service, paused = page == "options")
     var enabled by remember { mutableStateOf(DataStore.enableMultiPath) }
     val speeds = stringResource(R.string.mp_rate_units)
     val sizes = stringResource(R.string.mp_units)
@@ -394,7 +396,7 @@ private fun Events(feed: Feed) {
     val context = LocalContext.current
     val list = rememberLazyListState()
     val log = feed.data?.log.orEmpty()
-    val rows = remember(log, filter) {
+    val rows = remember(log, filter, Locale.getDefault()) {
         log.filter { line ->
             when (filter) {
                 1 -> "Wi-Fi" in line
@@ -403,7 +405,26 @@ private fun Events(feed: Feed) {
                 4 -> listOf("unvalidated", "suspended", "missing", " fallback ").any(line::contains)
                 else -> true
             }
-        }.map { line -> clock(line.substringBefore(' ').toLong()) + " " + line.substringAfter(' ') }
+        }.map { line ->
+            val tokens = line.split(' ').filter { it.isNotBlank() }
+            val label = when (tokens.getOrNull(1)) {
+                "Wi-Fi" -> R.string.mp_wifi
+                "Cellular" -> R.string.mp_mobile
+                "VPN" -> R.string.mp_ready
+                else -> R.string.mp_none
+            }
+            buildString {
+                append(clock(tokens.first().toLong()))
+                append(" · ").append(context.getString(label))
+                if (tokens.size >= 6) {
+                    append(" · ").append(context.getString(mpLabel(tokens[2])))
+                    append(" · ").append(context.getString(R.string.mp_generation, tokens[3].substringAfter('=')))
+                    append(" · ").append(context.getString(mpLabel(tokens[4])))
+                    if (tokens.size >= 7) append(" · ").append(context.getString(R.string.mp_error,
+                        context.getString(mpLabel(tokens[5])), tokens.last().substringAfter('=')))
+                }
+            }
+        }
     }
     LaunchedEffect(rows,auto) { if (auto && rows.isNotEmpty()) list.scrollToItem(rows.lastIndex) }
     Column(Modifier.padding(12.dp)) {

@@ -161,14 +161,16 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             if (action == 2) events.clear()
         }
         val header = listOf(metrics.start, metrics.epoch, now, metrics.peaks[0], metrics.peaks[1],
-            initialHosts != probeHosts()).joinToString(",")
+            initialHosts.hashCode()).joinToString(",")
         val channels = slots.mapIndexed { i, slot ->
             val fields = slot.snapshot().split(',').toMutableList()
             fields[2] = metrics.bytes(2*i, slot.up).toString()
             fields[3] = metrics.bytes(2*i+1, slot.down).toString()
             fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
         }
-        val points = metrics.history.asSequence().filter { after >= 0 && (epoch != metrics.epoch || it.time > after) }
+        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
+        val points = metrics.history.asReversed().asSequence().takeWhile { epoch != metrics.epoch || it.time > after }
+            .toList().asReversed()
             .joinToString("|") { it.encode() }
         return listOf(header, channels[0], channels[1], points, events.joinToString("\n")).joinToString(";")
     }

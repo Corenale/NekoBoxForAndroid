@@ -11,5 +11,25 @@
     <string name="mp_denied">Доступ к сети запрещён</string>
     <string name="mp_failed">Проверка VPN не пройдена</string>
     <string name="mp_unsupported">Несовместимый профиль или настройки</string>
-    <string name="mp_counts">Активно %1$s · ↑ %2$s Б · ↓ %3$s Б</string>
+    <string name="mp_counts">Активно %1$s · ↑ %2$s · ↓ %3$s</string>
+    <string name="mp_connected">Подключено</string>
+    <string name="mp_validated">Интернет подтверждён Android</string>
+    <string name="mp_unvalidated">Android не подтвердил интернет</string>
+    <string name="mp_suspended">Сеть приостановлена</string>
+    <string name="mp_dns">Ошибка DNS сервера VPN</string>
+    <string name="mp_bind">Ошибка привязки или защиты сокета</string>
+    <string name="mp_server">Ошибка соединения с сервером VPN</string>
+    <string name="mp_resource">Проверочный адрес недоступен</string>
+    <string name="mp_tls">Ошибка проверки TLS</string>
+    <string name="mp_timeout">Тайм-аут</string>
+    <string name="mp_retry">Ожидание проверки</string>
+    <string name="mp_fallback">Проверка резервного адреса</string>
+    <string name="mp_hosts">Адреса проверки VPN (2–3 домена через запятую)</string>
+    <string name="mp_copy">Скопировать журнал диагностики</string>
+    <string name="mp_units">Б,КБ,МБ,ГБ</string>
+    <string name="mp_speed">↑ %1$.2f · ↓ %2$.2f Мбит/с</string>
+    <string name="mp_history">Успех %1$s · Переподключений %2$s</string>
+    <string name="mp_error">Последняя ошибка %1$s · Сбоев подряд %2$s</string>
+    <string name="mp_wait">Повтор через %1$d с</string>
+    <string name="mp_total">За сеанс %1$s</string>
 </resources>

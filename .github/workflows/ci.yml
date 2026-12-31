@@ -20,6 +20,20 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
+          log-accepted-android-sdk-licenses: false
+      - name: Verify Android SDK and select NDK
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --version
+          ndk="$ANDROID_HOME/ndk/25.0.8775105"
+          test -x "$ndk/ndk-build"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
+          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
       - name: Golang Status
         run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
       - name: Libcore Status
@@ -35,10 +49,14 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v6
         with:
-          go-version: ^1.24
+          go-version: '1.25.5'
+          cache-dependency-path: libcore/go.sum
       - name: Native Build
         if: steps.cache.outputs.cache-hit != 'true'
-        run: ./run lib core
+        run: |
+          test "$(go env GOVERSION)" = go1.25.5
+          echo "::notice::$(go version)"
+          ./run lib core
   build:
     name: Build OSS APK
     runs-on: ubuntu-latest
@@ -54,6 +72,20 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
+          log-accepted-android-sdk-licenses: false
+      - name: Verify Android SDK and select NDK
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --version
+          ndk="$ANDROID_HOME/ndk/25.0.8775105"
+          test -x "$ndk/ndk-build"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
+          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
       - name: Golang Status
         run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
       - name: Libcore Status

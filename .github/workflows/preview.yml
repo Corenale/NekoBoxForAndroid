@@ -21,12 +21,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
+          log-accepted-android-sdk-licenses: false
+      - name: Verify Android SDK and select NDK
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --version
+          ndk="$ANDROID_HOME/ndk/25.0.8775105"
+          test -x "$ndk/ndk-build"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
+          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
       - uses: actions/setup-go@v6
         with:
           go-version: '1.25.5'
           cache-dependency-path: libcore/go.sum
-      - name: Install Android packages
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.1' 'ndk;25.0.8775105'
       - uses: actions/cache@v5
         id: core
         with:
@@ -34,7 +46,10 @@ jobs:
           key: preview-core-${{ hashFiles('.github/workflows/preview.yml', 'buildScript/**', 'libcore/**') }}
       - name: Build LibCore
         if: steps.core.outputs.cache-hit != 'true'
-        run: ./run lib core
+        run: |
+          test "$(go env GOVERSION)" = go1.25.5
+          echo "::notice::$(go version)"
+          ./run lib core
       - name: Build Preview Release
         env:
           BUILD_PLUGIN: none
@@ -57,12 +72,29 @@ jobs:
     env:
       APK: NekoBox-Corenale-preview-arm64-v8a.apk
     steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
+          log-accepted-android-sdk-licenses: false
+      - name: Verify Android SDK and select NDK
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --version
+          ndk="$ANDROID_HOME/ndk/25.0.8775105"
+          test -x "$ndk/ndk-build"
+          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
+          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
       - uses: actions/download-artifact@v4
         with:
           name: unsigned-intermediate
       - name: Check package, version and native libraries
         run: |
-          sdkmanager 'build-tools;35.0.1'
           tools="$ANDROID_HOME/build-tools/35.0.1"
           "$tools/aapt" dump badging unsigned.apk > badging.txt
           grep -F "package: name='com.corenale.nekobox.preview' versionCode='$((100000 + GITHUB_RUN_NUMBER))'" badging.txt

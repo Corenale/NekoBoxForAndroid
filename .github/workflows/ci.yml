@@ -1,131 +1,35 @@
 name: CI
 on:
   push:
-    tags-ignore:
-      - 'v*'
-    branches:
-      - '*'
+    branches: ['*', feature/nekobox-plus]
   pull_request:
+permissions:
+  contents: read
 jobs:
-  libcore:
-    name: Native Build (LibCore)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-      - name: Setup Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
-          log-accepted-android-sdk-licenses: false
-      - name: Verify Android SDK and select NDK
-        run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --version
-          ndk="$ANDROID_HOME/ndk/25.0.8775105"
-          test -x "$ndk/ndk-build"
-          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
-          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
-      - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
-      - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
-      - name: LibCore Cache
-        id: cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}-ci
-      - name: Install Golang
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v6
-        with:
-          go-version: '1.25.5'
-          cache-dependency-path: libcore/go.sum
-      - name: Native Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          test "$(go env GOVERSION)" = go1.25.5
-          echo "::notice::$(go version)"
-          ./run lib core
   build:
-    name: Build OSS APK
-    runs-on: ubuntu-latest
-    needs:
-      - libcore
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLUS_ARM64_ONLY: '1'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
-          submodules: recursive
-      - name: Setup Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
-          log-accepted-android-sdk-licenses: false
-      - name: Verify Android SDK and select NDK
+          persist-credentials: false
+      - uses: ./.github/actions/plus
+      - name: Assemble unsigned Preview and check identity
         run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --version
-          ndk="$ANDROID_HOME/ndk/25.0.8775105"
-          test -x "$ndk/ndk-build"
-          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
-          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
-      - name: Golang Status
-        run: find buildScript libcore/*.sh | xargs cat | sha1sum > golang_status
-      - name: Libcore Status
-        run: git ls-files libcore | xargs cat | sha1sum > libcore_status
-      - name: LibCore Cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            app/libs/libcore.aar
-          key: ${{ hashFiles('.github/workflows/*', 'golang_status', 'libcore_status') }}-ci
-      - name: HevTun Status
+          ./gradlew --max-workers=3 -PpreviewVersionCode=$((100000 + GITHUB_RUN_NUMBER)) app:assemblePreviewRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          apk=(app/build/outputs/apk/preview/release/*arm64-v8a*unsigned.apk)
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "${apk[0]}" > badging.txt
+          grep -F "package: name='com.corenale.nekobox.preview' versionCode='$((100000 + GITHUB_RUN_NUMBER))'" badging.txt
+          unzip -tq "${apk[0]}" lib/arm64-v8a/libgojni.so lib/arm64-v8a/libnb4atproxy.so
+      - name: Run Android unit tests
+        run: ./gradlew --max-workers=3 app:testOssDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+      - name: Report Gradle diagnostics
+        if: failure()
         run: |
-          git submodule status hev-socks5-tunnel > hev_status
-          cat buildScript/compile-hevtun.sh | sha1sum >> hev_status
-      - name: HevTun Cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            app/src/main/jniLibs
-          key: hevtun-${{ hashFiles('.github/workflows/*', 'hev_status') }}-ci
-      - name: Gradle cache
-        uses: actions/cache@v5
-        with:
-          path: ~/.gradle
-          key: gradle-oss-${{ hashFiles('**/*.gradle.kts') }}-ci
-      - name: Download and verify GeoIP and Geosite
-        run: ./run init action gradle
-      - name: Gradle Build
-        env:
-          BUILD_PLUGIN: none
-        run: |
-          echo "sdk.dir=${ANDROID_HOME}" > local.properties
-          echo "ndk.dir=${ANDROID_HOME}/ndk/25.0.8775105" >> local.properties
-          export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
-          ./gradlew app:assembleOssDebug
-          APK=$(find app/build/outputs/apk -name '*arm64-v8a*.apk')
-          APK=$(dirname $APK)
-          echo "APK=$APK" >> $GITHUB_ENV
-      # - name: Upload Artifacts
-      #   uses: actions/upload-artifact@v5
-      #   with:
-      #     name: APKs
-      #     path: ${{ env.APK }}
+          if test -f "$RUNNER_TEMP/gradle.log"; then
+            grep -E '^e: |^> |^Execution failed|^.*Test .* FAILED|^.*error: |^.*Could not resolve' "$RUNNER_TEMP/gradle.log" | tail -12 | cut -c1-240 | sed 's/^/::error::/' || true
+          fi

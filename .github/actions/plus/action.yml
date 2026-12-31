@@ -1,0 +1,76 @@
+name: Prepare NekoBox+ native libraries
+description: Build the pinned Android core and TPROXY broker without signing credentials
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '21'
+    - id: sdk
+      uses: android-actions/setup-android@v3
+      with:
+        packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;30.0.16248370'
+        log-accepted-android-sdk-licenses: false
+    - id: golang
+      uses: actions/setup-go@v6
+      with:
+        go-version: '1.27.3'
+        cache: false
+    - id: node
+      uses: actions/setup-node@v6
+      with:
+        node-version: '24.22.3'
+        package-manager-cache: false
+    - name: Report failed tool installation
+      if: failure()
+      shell: bash
+      run: echo "::error::Android=${{ steps.sdk.outcome }} Go=${{ steps.golang.outcome }} Node=${{ steps.node.outcome }}"
+    - name: Select NDK and native inputs
+      shell: bash
+      id: sources
+      run: |
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+        git rev-parse HEAD:libcore HEAD:buildScript HEAD:patches HEAD:.github/actions/plus > "$RUNNER_TEMP/inputs"
+        echo "key=$(sha256sum "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v5
+      id: native
+      with:
+        path: |
+          app/libs/libcore.aar
+          app/src/main/jniLibs
+        key: plus-${{ env.PLUS_ARM64_ONLY }}-${{ steps.sources.outputs.key }}
+    - name: Compile patched Go and Rust components
+      if: steps.native.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        echo "::notice::$(go version) $(node -v) $ANDROID_NDK_HOME"
+        targets=aarch64-linux-android
+        if [[ ${PLUS_ARM64_ONLY:-0} != 1 ]]; then
+          targets+=,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+        fi
+        rustup toolchain install 1.97.0 --profile minimal --target "$targets"
+        echo "::notice::Rust targets installed"
+        ./run lib core 2> >(tee "$RUNNER_TEMP/core.log" >&2)
+    - name: Report compiler diagnostics
+      if: failure()
+      shell: bash
+      run: |
+        if test -f "$RUNNER_TEMP/core.log"; then
+          grep -E "error:|failed|undefined|cannot|missing ziphash|not found|\.go:[0-9]+:" "$RUNNER_TEMP/core.log" | grep -vE "https?://|[Tt]oken|[Pp]assword" | tail -10 | cut -c1-240 | sed "s/^/::error::/" || true
+        fi
+    - name: Check native outputs
+      shell: bash
+      run: |
+        unzip -tq app/libs/libcore.aar jni/arm64-v8a/libgojni.so
+        test -s app/src/main/jniLibs/arm64-v8a/libnb4atproxy.so
+    - uses: actions/cache/save@v5
+      if: steps.native.outputs.cache-hit != 'true'
+      with:
+        path: |
+          app/libs/libcore.aar
+          app/src/main/jniLibs
+        key: ${{ steps.native.outputs.cache-primary-key }}
+    - name: Fetch verified rule assets
+      shell: bash
+      run: ./run init action gradle

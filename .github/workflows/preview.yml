@@ -12,51 +12,13 @@ jobs:
   build:
     if: github.repository == 'Corenale/NekoBoxForAndroid' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    env:
+      PLUS_ARM64_ONLY: '1'
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
-          log-accepted-android-sdk-licenses: false
-      - name: Verify Android SDK and select NDK
-        run: |
-          sdkmanager --sdk_root="$ANDROID_HOME" --version
-          ndk="$ANDROID_HOME/ndk/25.0.8775105"
-          test -x "$ndk/ndk-build"
-          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
-          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
-          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.25.5'
-          cache-dependency-path: libcore/go.sum
-      # Hash the tracked trees without following buildScript/nkmr.
-      - name: Compute LibCore cache key
-        id: sources
-        run: |
-          echo "key=$(git rev-parse HEAD:libcore HEAD:buildScript HEAD:.github/workflows/preview.yml | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5
-        id: core
-        with:
-          path: app/libs/libcore.aar
-          key: preview-core-${{ steps.sources.outputs.key }}
-      - name: Build LibCore
-        if: steps.core.outputs.cache-hit != 'true'
-        run: |
-          test "$(go env GOVERSION)" = go1.25.5
-          echo "::notice::$(go version)"
-          ./run lib core
-      - name: Download and verify GeoIP and Geosite
-        run: ./run init action gradle
+      - uses: ./.github/actions/plus
       - name: Build Preview Release
         env:
           BUILD_PLUGIN: none
@@ -84,28 +46,28 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.1 ndk;25.0.8775105'
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;30.0.16248370'
           log-accepted-android-sdk-licenses: false
       - name: Verify Android SDK and select NDK
         run: |
           sdkmanager --sdk_root="$ANDROID_HOME" --version
-          ndk="$ANDROID_HOME/ndk/25.0.8775105"
+          ndk="$ANDROID_HOME/ndk/30.0.16248370"
           test -x "$ndk/ndk-build"
-          test -s "$ANDROID_HOME/platforms/android-35/android.jar"
-          test -x "$ANDROID_HOME/build-tools/35.0.1/apksigner"
+          test -s "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/35.0.1" >> "$GITHUB_PATH"
-          echo "::notice::$(command -v sdkmanager) · SDK 35 · $(grep Pkg.Revision "$ndk/source.properties")"
+          echo "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_PATH"
+          echo "::notice::$(command -v sdkmanager) · SDK 37 · $(grep Pkg.Revision "$ndk/source.properties")"
       - uses: actions/download-artifact@v4
         with:
           name: unsigned-intermediate
       - name: Check package, version and native libraries
         run: |
-          tools="$ANDROID_HOME/build-tools/35.0.1"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/aapt" dump badging unsigned.apk > badging.txt
           grep -F "package: name='com.corenale.nekobox.preview' versionCode='$((100000 + GITHUB_RUN_NUMBER))'" badging.txt
           test "$(unzip -Z1 unsigned.apk | awk -F/ '/^lib\// {print $2}' | sort -u)" = arm64-v8a
-          unzip -tq unsigned.apk lib/arm64-v8a/libgojni.so lib/arm64-v8a/libhev-socks5-tunnel.so
+          unzip -tq unsigned.apk lib/arm64-v8a/libgojni.so lib/arm64-v8a/libnb4atproxy.so
           "$tools/zipalign" -f 4 unsigned.apk aligned.apk
       - name: Sign with the fork's persistent preview key
         env:
@@ -119,12 +81,12 @@ jobs:
           key="$RUNNER_TEMP/preview.p12"
           trap 'rm -f "$key"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$key"
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" sign --ks "$key" --ks-type PKCS12 \
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$key" --ks-type PKCS12 \
             --ks-key-alias preview --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
             --out "$APK" aligned.apk
       - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
       - uses: actions/upload-artifact@v4
         with:
           name: NekoBox-Corenale-preview-arm64-v8a

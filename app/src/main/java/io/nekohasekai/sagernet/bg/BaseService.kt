@@ -1304,7 +1304,7 @@ class BaseService {
             data.proxy = proxy
             data.connectionRecovery?.close()
             data.connectionRecovery = ConnectionRecoveryQueue(
-                disableCoreSleep = DataStore.disableCoreSleep,
+                disableCoreSleep = DataStore.disableCoreSleep || (this is VpnService && DataStore.enableMultiPath),
                 urlTestRunning = { data.urlTestTracker.isRunning },
                 pause = { idle ->
                     if (data.proxy === proxy && data.state.started) {

@@ -11,17 +11,9 @@ import libcore.MultiPathPlatform
 
 /** One request per transport. Generation zero never authorizes a socket. */
 internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathPlatform, AutoCloseable {
-    private class Slot(val transport: Int) {
-        var network: Network? = null
-        var generation = 0L
-        var valid = false
-        var blocked = false
-        var status = "missing,0,0,0"
-    }
-
     private val slots = listOf(
-        Slot(NetworkCapabilities.TRANSPORT_WIFI),
-        Slot(NetworkCapabilities.TRANSPORT_CELLULAR),
+        MultiPathLink<Network>(NetworkCapabilities.TRANSPORT_WIFI),
+        MultiPathLink<Network>(NetworkCapabilities.TRANSPORT_CELLULAR),
     )
     private val cm = SagerNet.connectivity
     private val callbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
@@ -49,9 +41,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
                 override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
                     synchronized(this@MultiPathNetworkManager) {
-                        if (slot.network != network || closed) return
-                        slot.blocked = blocked
-                        refresh(slot)
+                        if (!closed && slot.blocked(network, blocked)) publishNetworks()
                     }
                 }
             }
@@ -62,35 +52,24 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     }
 
     @Synchronized
-    private fun update(slot: Slot, network: Network, caps: NetworkCapabilities?, available: Boolean, lost: Boolean = false) {
-        if (closed || (!available && slot.network != network)) return
-        if (slot.network?.networkHandle != network.networkHandle || lost) {
-            slot.generation = 0
-            slot.blocked = false
-        }
-        slot.network = if (lost) null else network
-        slot.valid = caps != null && caps.hasTransport(slot.transport) &&
+    private fun update(slot: MultiPathLink<Network>, network: Network, caps: NetworkCapabilities?, available: Boolean, lost: Boolean = false) {
+        if (closed) return
+        val valid = caps != null && caps.hasTransport(slot.transport) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
             (Build.VERSION.SDK_INT < 28 || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))
-        refresh(slot)
+        val changed = when {
+            lost -> slot.lost(network)
+            available -> slot.available(network, valid)
+            else -> slot.capabilities(network, valid)
+        }
+        if (changed) publishNetworks()
     }
 
-    private fun refresh(slot: Slot) {
-        if (!slot.valid || slot.blocked) {
-            slot.generation = 0
-            slot.status = when {
-                slot.network == null -> "missing,0,0,0"
-                slot.blocked -> "denied,0,0,0"
-                else -> "invalid,0,0,0"
-            }
-        } else if (slot.generation == 0L) {
-            slot.generation = ++sequence
-            slot.status = "checking,0,0,0"
-        } else return
-        if (vpn.conn != null) vpn.updateUnderlyingNetwork()
+    private fun publishNetworks() {
+        if (vpn.conn != null) runCatching { vpn.updateUnderlyingNetwork() }
     }
 
     @Synchronized
@@ -131,7 +110,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     override fun close() {
         val registered = synchronized(this) {
             closed = true
-            slots.forEach { it.generation = 0; it.network = null }
+            slots.forEach { it.clear() }
             callbacks.toList().also { callbacks.clear() }
         }
         registered.forEach { runCatching { cm.unregisterNetworkCallback(it) } }

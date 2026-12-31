@@ -33,7 +33,7 @@ bash init.sh
 go test -count=1 -tags=with_adblock github.com/sagernet/sing-box/common/adblock/adblockrust/resources \
   github.com/sagernet/sing-vmess github.com/matsuridayo/libneko/speedtest masterdnsvpn-go/internal/domainmatcher
 CGO_ENABLED=1 GO386=softfloat bash build.sh
-go mod verify
+bash "$root/buildScript/lib/core/verify.sh"
 unzip -tq libcore.aar
 mkdir -p "$root/app/libs" "$root/app/src/main/jniLibs"
 cp libcore.aar "$root/app/libs/"

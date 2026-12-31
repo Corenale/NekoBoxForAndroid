@@ -57,7 +57,7 @@ runs:
       shell: bash
       run: |
         if test -f "$RUNNER_TEMP/core.log"; then
-          grep -E "error|failed|undefined|cannot|not found|\.go:[0-9]+:" "$RUNNER_TEMP/core.log" | grep -vE "https?://|[Tt]oken|[Pp]assword" | tail -10 | cut -c1-240 | sed "s/^/::error::/" || true
+          grep -E "error:|failed|undefined|cannot|missing ziphash|not found|\.go:[0-9]+:" "$RUNNER_TEMP/core.log" | grep -vE "https?://|[Tt]oken|[Pp]assword" | tail -10 | cut -c1-240 | sed "s/^/::error::/" || true
         fi
     - name: Check native outputs
       shell: bash

@@ -1,28 +1,25 @@
 #!/bin/bash
-
-set -e
+set -euo pipefail
 
 DIR=app/src/main/assets/sing-box
-rm -rf $DIR
-mkdir -p $DIR
-cd $DIR
+mkdir -p "$DIR"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-get_latest_release() {
-  curl --silent "https://api.github.com/repos/$1/releases/latest" | # Get latest release from GitHub api
-    grep '"tag_name":' |                                            # Get tag line
-    sed -E 's/.*"([^"]+)".*/\1/'                                    # Pluck JSON value
-}
-
-####
-VERSION_GEOIP=`get_latest_release "SagerNet/sing-geoip"`
-echo VERSION_GEOIP=$VERSION_GEOIP
-echo -n $VERSION_GEOIP > geoip.version.txt
-curl -fLSsO https://github.com/SagerNet/sing-geoip/releases/download/$VERSION_GEOIP/geoip.db
-xz -9 geoip.db
-
-####
-VERSION_GEOSITE=`get_latest_release "SagerNet/sing-geosite"`
-echo VERSION_GEOSITE=$VERSION_GEOSITE
-echo -n $VERSION_GEOSITE > geosite.version.txt
-curl -fLSsO https://github.com/SagerNet/sing-geosite/releases/download/$VERSION_GEOSITE/geosite.db
-xz -9 geosite.db
+# Resolve the release once so the database and checksum use the same tag.
+for db in geoip geosite; do
+  releases="https://github.com/SagerNet/sing-$db/releases"
+  redirect=$(curl -fsS --retry 4 --retry-all-errors -o /dev/null -w '%{redirect_url}' "$releases/latest")
+  tag=${redirect##*/}
+  if [[ ! "$tag" =~ ^[0-9]+$ ]]; then
+    echo "Could not resolve the latest sing-$db release" >&2
+    exit 1
+  fi
+  echo "Downloading sing-$db $tag"
+  for file in "$db.db" "$db.db.sha256sum"; do
+    curl -fsSL --retry 4 --retry-all-errors "$releases/download/$tag/$file" -o "$tmp/$file"
+  done
+  (cd "$tmp" && sha256sum -c "$db.db.sha256sum" && xz -9 "$db.db")
+  printf '%s' "$tag" > "$tmp/$db.version.txt"
+done
+mv "$tmp"/*.db.xz "$tmp"/*.version.txt "$DIR/"

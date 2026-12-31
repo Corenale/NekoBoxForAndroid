@@ -55,12 +55,13 @@ jobs:
           test "$(go env GOVERSION)" = go1.25.5
           echo "::notice::$(go version)"
           ./run lib core
+      - name: Download and verify GeoIP and Geosite
+        run: ./run init action gradle
       - name: Build Preview Release
         env:
           BUILD_PLUGIN: none
         run: |
           unzip -tq app/libs/libcore.aar
-          ./run init action gradle
           ./gradlew --max-workers=4 -PpreviewVersionCode=$((100000 + GITHUB_RUN_NUMBER)) app:assemblePreviewRelease
           cp app/build/outputs/apk/preview/release/*arm64-v8a*unsigned.apk unsigned.apk
       - uses: actions/upload-artifact@v4

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"libcore/dashboard"
 	"libcore/device"
+	"libcore/multipath"
 	"log"
 	"os"
 	"runtime"
@@ -199,8 +200,9 @@ func newSingBoxInstanceWithRoutingPathsContext(
 
 	// create box context
 	ctx, cancel := context.WithCancel(parentCtx)
+	outboundRegistry := nekoboxAndroidOutboundRegistry()
 	ctx = box.Context(ctx,
-		nekoboxAndroidInboundRegistry(), nekoboxAndroidOutboundRegistry(), nekoboxAndroidEndpointRegistry(),
+		nekoboxAndroidInboundRegistry(), outboundRegistry, nekoboxAndroidEndpointRegistry(),
 		nekoboxAndroidDNSTransportRegistry(localTransport), nekoboxAndroidServiceRegistry(),
 		nekoboxAndroidCertificateProviderRegistry(),
 	)
@@ -220,6 +222,9 @@ func newSingBoxInstanceWithRoutingPathsContext(
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	if mp, ok := ctx.Value(multiPathKey{}).(multiPathConfig); ok {
+		multipath.Configure(ctx, &options, outboundRegistry, mp.platform, mp.selected)
 	}
 	options.Certificate = currentCertificateOptions()
 	err = validateByeDPIOptions(options)

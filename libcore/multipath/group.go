@@ -1,0 +1,303 @@
+// Package multipath schedules logical sessions, never individual packets.
+package multipath
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	M "github.com/sagernet/sing/common/metadata"
+)
+
+type Platform interface {
+	Generation(channel int32) int64
+	BindTransport(fd, channel int32, generation int64) error
+	ResolveEndpoint(host string, channel int32, generation int64) (string, error)
+	Report(channel int32, generation int64, state string, active, up, down int64)
+}
+
+var unavailable = errors.New("no validated VPN channel")
+
+type counters struct{ active, up, down atomic.Int64 }
+type link struct {
+	ctx        context.Context
+	cancel     context.CancelFunc
+	id         int32
+	generation int64
+	stats      *counters
+	proxy      adapter.Outbound
+	mu         sync.Mutex
+	live       map[*lease]struct{}
+}
+
+func newLink(ctx context.Context, id int32, gen int64, c *counters) *link {
+	ctx, cancel := context.WithCancel(ctx)
+	return &link{ctx: ctx, cancel: cancel, id: id, generation: gen, stats: c, live: make(map[*lease]struct{})}
+}
+func (l *link) stop() {
+	l.cancel()
+	l.mu.Lock()
+	live := l.live
+	l.live = nil
+	l.mu.Unlock()
+	for c := range live {
+		c.Close()
+	}
+}
+
+type lease struct {
+	l       *link
+	socket  io.Closer
+	logical bool
+	once    sync.Once
+	err     error
+}
+
+func (l *link) track(socket io.Closer, logical bool) (*lease, error) {
+	l.mu.Lock()
+	if l.live == nil || l.ctx.Err() != nil {
+		l.mu.Unlock()
+		socket.Close()
+		return nil, unavailable
+	}
+	c := &lease{l: l, socket: socket, logical: logical}
+	l.live[c] = struct{}{}
+	if logical {
+		l.stats.active.Add(1)
+	}
+	l.mu.Unlock()
+	return c, nil
+}
+func (c *lease) Close() error {
+	c.once.Do(func() {
+		c.l.mu.Lock()
+		// stop detaches the map under the same lock before iterating it.
+		delete(c.l.live, c)
+		c.l.mu.Unlock()
+		if c.logical {
+			c.l.stats.active.Add(-1)
+		}
+		c.err = c.socket.Close()
+	})
+	return c.err
+}
+
+type stream struct {
+	net.Conn
+	owner *lease
+}
+
+func (c *stream) Upstream() any { return c.Conn }
+func (c *stream) Close() error  { return c.owner.Close() }
+func (c *stream) Read(p []byte) (int, error) {
+	n, e := c.Conn.Read(p)
+	if c.owner.logical {
+		c.owner.l.stats.down.Add(int64(n))
+	}
+	return n, e
+}
+func (c *stream) Write(p []byte) (int, error) {
+	n, e := c.Conn.Write(p)
+	if c.owner.logical {
+		c.owner.l.stats.up.Add(int64(n))
+	}
+	return n, e
+}
+
+type packets struct {
+	net.PacketConn
+	owner *lease
+}
+
+func (c *packets) Close() error { return c.owner.Close() }
+func (c *packets) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, a, e := c.PacketConn.ReadFrom(p)
+	c.owner.l.stats.down.Add(int64(n))
+	return n, a, e
+}
+func (c *packets) WriteTo(p []byte, a net.Addr) (int, error) {
+	n, e := c.PacketConn.WriteTo(p, a)
+	c.owner.l.stats.up.Add(int64(n))
+	return n, e
+}
+
+type group struct {
+	outbound.Adapter
+	ctx      context.Context
+	platform Platform
+	build    func(*link, *adapter.Scope) (adapter.Outbound, error)
+	mu       sync.Mutex
+	next     int
+	ready    [2]*link
+	stats    [2]counters
+}
+
+func (g *group) pick() (*link, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for offset := 0; offset < 2; offset++ {
+		i := (g.next + offset) % 2
+		l := g.ready[i]
+		if l != nil && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation {
+			g.next = 1 - i
+			return l, nil
+		}
+	}
+	return nil, unavailable
+}
+func (g *group) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
+	l, e := g.pick()
+	if e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer stop()
+	c, e := l.proxy.DialContext(ctx, network, d)
+	if e != nil {
+		return nil, e
+	}
+	owner, e := l.track(c, true)
+	if e != nil {
+		return nil, e
+	}
+	return &stream{c, owner}, nil
+}
+func (g *group) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
+	l, e := g.pick()
+	if e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer stop()
+	c, e := l.proxy.ListenPacket(ctx, d)
+	if e != nil {
+		return nil, e
+	}
+	owner, e := l.track(c, true)
+	if e != nil {
+		return nil, e
+	}
+	return &packets{c, owner}, nil
+}
+func (g *group) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+	if stage != adapter.StartStateStarted {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(g.ctx)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Go(func() { g.watch(ctx, int32(i)) })
+	}
+	scope.Add(func() error { cancel(); wg.Wait(); return nil })
+	return nil
+}
+func (g *group) watch(ctx context.Context, id int32) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var current *link
+	var done chan struct{}
+	retire := func() {
+		if current == nil {
+			return
+		}
+		g.mu.Lock()
+		g.ready[id] = nil
+		g.mu.Unlock()
+		current.stop()
+		<-done
+		current = nil
+	}
+	defer retire()
+	for {
+		gen := g.platform.Generation(id)
+		if current != nil && current.generation != gen {
+			retire()
+		}
+		if gen > 0 && current == nil {
+			current = newLink(ctx, id, gen, &g.stats[id])
+			done = make(chan struct{})
+			go g.run(current, done)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+func (g *group) run(l *link, done chan struct{}) {
+	defer close(done)
+	report := func(state string) {
+		s := l.stats
+		g.platform.Report(l.id, l.generation, state, s.active.Load(), s.up.Load(), s.down.Load())
+	}
+	if g.build == nil {
+		report("unsupported")
+		return
+	}
+	scope := adapter.NewScope(l.ctx, nil)
+	defer scope.Close()
+	report("checking")
+	proxy, err := g.build(l, scope)
+	if err != nil {
+		report("unsupported")
+		return
+	}
+	l.proxy = proxy
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var next time.Time
+	state := "checking"
+	for l.ctx.Err() == nil {
+		if time.Now().After(next) {
+			ok := probe(l)
+			g.mu.Lock()
+			if l.ctx.Err() != nil {
+				g.mu.Unlock()
+				return
+			}
+			if ok {
+				g.ready[l.id] = l
+				state = "ready"
+				next = time.Now().Add(time.Minute)
+			} else {
+				g.ready[l.id] = nil
+				state = "failed"
+				next = time.Now().Add(15 * time.Second)
+			}
+			g.mu.Unlock()
+		}
+		report(state)
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// A TLS handshake verifies an end-to-end path even for lazy proxy handshakes.
+func probe(l *link) bool {
+	ctx, cancel := context.WithTimeout(l.ctx, 10*time.Second)
+	defer cancel()
+	const host = "www.gstatic.com"
+	c, err := l.proxy.DialContext(ctx, "tcp", M.ParseSocksaddrHostPort(host, 443))
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	deadline, _ := ctx.Deadline()
+	c.SetDeadline(deadline)
+	return tls.Client(c, &tls.Config{ServerName: host}).HandshakeContext(ctx) == nil
+}

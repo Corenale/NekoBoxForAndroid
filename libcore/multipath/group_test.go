@@ -324,3 +324,40 @@ func TestManagerShutdown(t *testing.T) {
 		t.Fatal("missing or duplicate cleanup")
 	}
 }
+
+func TestVPNOnlyRoutesAndResolverRules(t *testing.T) {
+	reg := outbound.NewRegistry()
+	server := &option.RemoteHTTPSDNSServerOptions{}
+	server.Server = "dns.example"
+	server.Detour = "direct"
+	dns := &option.DNSOptions{}
+	dns.Final = "dns-local"
+	dns.Servers = []option.DNSServerOptions{
+		{Type: "local", Tag: "dns-local", Options: &option.LocalDNSServerOptions{}},
+		{Type: "https", Tag: "dns-remote", Options: server},
+		{Type: "hosts", Tag: "hosts", Options: &option.HostsDNSServerOptions{}},
+	}
+	dnsRule := option.DNSRule{Type: "default"}
+	dnsRule.DefaultOptions.Action = "route"
+	dnsRule.DefaultOptions.RouteOptions.Server = "dns-local"
+	dns.Rules = []option.DNSRule{dnsRule}
+	direct := option.Rule{Type: "default"}
+	direct.DefaultOptions.Action = "route"
+	direct.DefaultOptions.RouteOptions.Outbound = "direct"
+	reject := option.Rule{Type: "logical"}
+	reject.LogicalOptions.Action = "reject"
+	profile := &option.VLESSOutboundOptions{ServerOptions: option.ServerOptions{Server: "example.com", ServerPort: 443}}
+	opts := option.Options{DNS: dns, Route: &option.RouteOptions{Rules: []option.Rule{direct, reject}, Final: "direct"}, Outbounds: []option.Outbound{
+		{Tag: "direct", Type: "direct"}, {Tag: "selected", Type: "vless", Options: profile},
+	}, Inbounds: []option.Inbound{{Type: "mixed"}, {Type: "tun", Options: &option.TunInboundOptions{}}}}
+	Configure(t.Context(), &opts, reg, &fakePlatform{}, "selected")
+	if len(opts.Inbounds) != 1 || opts.Inbounds[0].Type != "tun" || len(opts.Outbounds) != 1 || opts.Route.Final != tag {
+		t.Fatal("unexpected routing graph")
+	}
+	if len(opts.Route.Rules) != 3 || opts.Route.Rules[0].DefaultOptions.Action != "hijack-dns" || opts.Route.Rules[1].DefaultOptions.RouteOptions.Outbound != tag || opts.Route.Rules[2].LogicalOptions.Action != "reject" {
+		t.Fatal("unsafe route actions")
+	}
+	if len(opts.DNS.Servers) != 2 || server.Detour != tag || opts.DNS.Final != "dns-remote" || opts.DNS.Rules[0].DefaultOptions.RouteOptions.Server != "dns-remote" {
+		t.Fatal("unsafe DNS actions")
+	}
+}

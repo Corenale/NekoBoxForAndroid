@@ -226,6 +226,10 @@ func newSingBoxInstanceWithRoutingPathsContext(
 	}
 	if mp, ok := ctx.Value(multiPathKey{}).(multiPathConfig); ok {
 		multipath.Configure(ctx, &options, outboundRegistry, mp.platform, mp.selected)
+		if len(options.Inbounds) != 1 {
+			cancel()
+			return nil, errors.New("MultiPath requires exactly one Android TUN")
+		}
 	}
 	options.Certificate = currentCertificateOptions()
 	err = validateByeDPIOptions(options)

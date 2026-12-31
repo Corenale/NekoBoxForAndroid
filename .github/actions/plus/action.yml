@@ -10,7 +10,7 @@ runs:
     - id: sdk
       uses: android-actions/setup-android@v3
       with:
-        packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;27.3.13750724'
+        packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 ndk;30.0.16248370'
         log-accepted-android-sdk-licenses: false
     - id: golang
       uses: actions/setup-go@v6
@@ -30,7 +30,7 @@ runs:
       shell: bash
       id: sources
       run: |
-        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
         git rev-parse HEAD:libcore HEAD:buildScript HEAD:patches HEAD:.github/actions/plus > "$RUNNER_TEMP/inputs"
         echo "key=$(sha256sum "$RUNNER_TEMP/inputs" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v5

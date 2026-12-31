@@ -4,7 +4,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 source buildScript/init/env_ndk.sh
 set -u
-grep -Eq '^Pkg.Revision *= *27\.3\.13750724$' "$ANDROID_NDK_HOME/source.properties"
+grep -Eq '^Pkg.Revision *= *30\.0\.16248370$' "$ANDROID_NDK_HOME/source.properties"
 export GOTOOLCHAIN=local
 test "$(go env GOVERSION)" = go1.27.3
 export RUSTUP_TOOLCHAIN=1.97.0

@@ -1,11 +1,11 @@
 # Corenale NekoBox+ builds
 
-Use Linux x86-64, JDK 21, Android SDK 37, Build Tools 36.0.0, NDK 27.3.13750724,
+Use Linux x86-64, JDK 21, Android SDK 37, Build Tools 36.0.0, NDK 30.0.16248370,
 Go 1.27.3, Node 24.22.3 and Rust 1.97.0 via rustup. The Gradle wrapper uses
 Gradle 9.7.0 with AGP 9.3.0. The minimum Android API is 23.
 
 ```bash
-export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
 export PLUS_ARM64_ONLY=1
 rustup toolchain install 1.97.0 --profile minimal --target aarch64-linux-android
 ./run lib core

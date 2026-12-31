@@ -33,6 +33,7 @@ type link struct {
 	generation int64
 	stats      *counters
 	proxy      adapter.Outbound
+	failed     atomic.Bool
 	mu         sync.Mutex
 	live       map[*lease]struct{}
 }
@@ -47,8 +48,13 @@ func (l *link) stop() {
 	live := l.live
 	l.live = nil
 	l.mu.Unlock()
-	for c := range live {
-		c.Close()
+	// Break physical I/O first, including a multiplexed stream waiting on a write.
+	for _, logical := range []bool{false, true} {
+		for c := range live {
+			if c.logical == logical {
+				c.Close()
+			}
+		}
 	}
 }
 
@@ -116,7 +122,8 @@ type packets struct {
 	owner *lease
 }
 
-func (c *packets) Close() error { return c.owner.Close() }
+func (c *packets) Upstream() any { return c.PacketConn }
+func (c *packets) Close() error  { return c.owner.Close() }
 func (c *packets) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, a, e := c.PacketConn.ReadFrom(p)
 	c.owner.l.stats.down.Add(int64(n))
@@ -145,7 +152,7 @@ func (g *group) pick() (*link, error) {
 	for offset := 0; offset < 2; offset++ {
 		i := (g.next + offset) % 2
 		l := g.ready[i]
-		if l != nil && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation {
+		if l != nil && !l.failed.Load() && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation {
 			g.next = 1 - i
 			return l, nil
 		}
@@ -165,6 +172,10 @@ func (g *group) DialContext(ctx context.Context, network string, d M.Socksaddr) 
 	if e != nil {
 		return nil, e
 	}
+	if g.platform.Generation(l.id) != l.generation {
+		c.Close()
+		return nil, unavailable
+	}
 	owner, e := l.track(c, true)
 	if e != nil {
 		return nil, e
@@ -183,6 +194,10 @@ func (g *group) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn
 	c, e := l.proxy.ListenPacket(ctx, d)
 	if e != nil {
 		return nil, e
+	}
+	if g.platform.Generation(l.id) != l.generation {
+		c.Close()
+		return nil, unavailable
 	}
 	owner, e := l.track(c, true)
 	if e != nil {
@@ -212,6 +227,7 @@ func (g *group) watch(ctx context.Context, id int32) {
 			return
 		}
 		g.mu.Lock()
+		current.cancel()
 		g.ready[id] = nil
 		g.mu.Unlock()
 		current.stop()
@@ -260,8 +276,14 @@ func (g *group) run(l *link, done chan struct{}) {
 	var next time.Time
 	state := "checking"
 	for l.ctx.Err() == nil {
-		if time.Now().After(next) {
-			ok := probe(l)
+		if time.Now().After(next) || (state == "ready" && l.failed.Load()) {
+			g.mu.Lock()
+			if l.failed.Swap(false) {
+				g.ready[l.id] = nil
+				state = "checking"
+			}
+			g.mu.Unlock()
+			ok := probe(l) && !l.failed.Load()
 			g.mu.Lock()
 			if l.ctx.Err() != nil {
 				g.mu.Unlock()

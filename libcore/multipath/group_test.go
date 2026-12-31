@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -253,5 +254,73 @@ func TestSingBoxShadowsocksBinding(t *testing.T) {
 	}
 	if p.binds.Load() != 2 {
 		t.Fatal("expected separate protected sockets")
+	}
+}
+
+func TestClosedGraphWithoutSelectedVPN(t *testing.T) {
+	reg := outbound.NewRegistry()
+	ctx := service.ContextWith[option.OutboundOptionsRegistry](t.Context(), reg)
+	for _, selected := range []string{"", "direct"} {
+		opts := option.Options{DNS: &option.DNSOptions{}, Outbounds: []option.Outbound{{Type: "direct", Tag: "direct"}}}
+		opts.DNS.Servers = []option.DNSServerOptions{{Type: "local", Tag: "dns-remote", Options: &option.LocalDNSServerOptions{}}}
+		Configure(ctx, &opts, reg, &fakePlatform{}, selected)
+		if len(opts.Outbounds) != 1 || len(opts.DNS.Servers) != 1 || opts.DNS.Servers[0].Options.(*option.RemoteDNSServerOptions).Detour != tag {
+			t.Fatal("default resolver or direct outbound survived")
+		}
+		ob, e := reg.CreateOutbound(ctx, nil, nil, tag, kind, opts.Outbounds[0].Options)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if ob.(*group).build != nil {
+			t.Fatal("direct profile accepted")
+		}
+		if _, e = ob.DialContext(ctx, "tcp", M.ParseSocksaddr("user.example:443")); !errors.Is(e, unavailable) {
+			t.Fatal("expected closed graph")
+		}
+	}
+}
+
+func TestFailedEndpointWithdrawnUntilProbe(t *testing.T) {
+	g, _ := fixture(t)
+	l := g.ready[0]
+	d := transport{platform: g.platform, link: l, endpoint: M.ParseSocksaddr("[2001:db8::1]:443")}
+	if _, err := d.DialContext(t.Context(), "tcp", d.endpoint); err == nil {
+		t.Fatal("bind should fail")
+	}
+	for range 5 {
+		if selected, err := g.pick(); err != nil || selected.id != 1 {
+			t.Fatal("failed channel still eligible")
+		}
+	}
+}
+
+func TestManagerShutdown(t *testing.T) {
+	p := &fakePlatform{}
+	for i := range 2 {
+		p.generation[i].Store(1)
+	}
+	started := make(chan int32, 2)
+	closed := make(chan int32, 2)
+	g := &group{platform: p, ctx: t.Context(), build: func(l *link, scope *adapter.Scope) (adapter.Outbound, error) {
+		scope.Add(func() error { closed <- l.id; return nil })
+		started <- l.id
+		return nil, unavailable
+	}}
+	scope := adapter.NewScope(t.Context(), nil)
+	if err := g.Start(adapter.StartStateStarted, scope); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("watcher did not start")
+		}
+	}
+	if err := scope.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(closed) != 2 || <-closed == <-closed {
+		t.Fatal("missing or duplicate cleanup")
 	}
 }

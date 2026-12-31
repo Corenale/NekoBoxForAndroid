@@ -294,6 +294,7 @@ class SettingsFragment : ToolbarFragment(),
                             validateChange = controller::validateChange,
                             onChanged = controller::onChanged,
                             onAction = controller::onAction,
+                            multiPathService = { (activity as? MainActivity)?.connection?.service },
                         )
                         Page.Search -> SettingsSearchResultsScreen(
                             query = searchQuery,

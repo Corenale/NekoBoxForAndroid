@@ -72,6 +72,7 @@ internal fun GlobalSettingsGroupScreen(
     validateChange: (String, String) -> Boolean,
     onChanged: (String) -> Unit,
     onAction: (String) -> Unit,
+    multiPathService: () -> io.nekohasekai.sagernet.aidl.ISagerNetService?,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -121,7 +122,7 @@ internal fun GlobalSettingsGroupScreen(
                 GlobalSettingKind.SWITCH -> {
                     val checked = switches[item.key] == true
                     ProfileSwitchRow(item.icon, item.title, checked,
-                        if (item.key == Key.MULTIPATH && checked) multiPathSummary() else item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
+                        if (item.key == Key.MULTIPATH && checked) multiPathSummary(multiPathService) else item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
                         dynamicSummary = item.fixedSummary == 0) { value ->
                         if (validateChange(item.key, value.toString())) {
                             switches[item.key] = value
@@ -499,12 +500,11 @@ private val GLOBAL_SETTINGS: Map<String, List<GlobalSettingItem>> = mapOf(
 )
 
 @Composable
-private fun multiPathSummary(): String {
-    val activity = LocalContext.current as? io.nekohasekai.sagernet.ui.MainActivity
+private fun multiPathSummary(currentService: () -> io.nekohasekai.sagernet.aidl.ISagerNetService?): String {
     var rows by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(activity) {
+    LaunchedEffect(Unit) {
         while (true) {
-            val service = activity?.connection?.service
+            val service = currentService()
             val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { service?.multiPathStatus }.getOrNull().orEmpty()
             }

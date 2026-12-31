@@ -2,6 +2,7 @@ package multipath
 
 import (
 	"context"
+
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/log"
@@ -66,8 +67,13 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 			blocked[p.Tag] = true
 		}
 	}
-	raw, err := profile.MarshalJSONContext(ctx)
-	valid := supported(profile) && err == nil
+	var raw []byte
+	valid := supported(profile)
+	if valid {
+		var err error
+		raw, err = profile.MarshalJSONContext(ctx)
+		valid = err == nil
+	}
 	route := &option.RouteOptions{Final: tag, AutoDetectInterface: true}
 	if o.Route != nil {
 		route.FindProcess = o.Route.FindProcess
@@ -86,13 +92,20 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 			}
 			switch a.Action {
 			case "route", "", "bypass":
-				if blocked[a.RouteOptions.Outbound] {
+				target := a.RouteOptions
+				if a.Action == "bypass" {
+					target = a.BypassOptions
+				}
+				if blocked[target.Outbound] {
 					*a = option.RuleAction{Action: "reject"}
 				} else {
-					*a = option.RuleAction{Action: "route", RouteOptions: option.RouteActionOptions{Outbound: tag}}
+					target.Outbound = tag
+					*a = option.RuleAction{Action: "route", RouteOptions: target}
 				}
 			case "resolve":
-				a.ResolveOptions.Server = ""
+				if a.ResolveOptions.Server != "" {
+					a.ResolveOptions.Server = "dns-remote"
+				}
 			case "sniff", "reject", "hijack-dns", "route-options":
 			default:
 				continue
@@ -111,15 +124,54 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 	if o.DNS != nil {
 		dns.DNSClientOptions = o.DNS.DNSClientOptions
 		dns.ReverseMapping = o.DNS.ReverseMapping
+		// Keep user-defined remote resolvers, cache policy, hosts, fake-IP
+		// and reject rules. Never retain a system or interface resolver.
+		allowed := map[string]bool{}
 		for _, server := range o.DNS.Servers {
-			if server.Tag == "dns-remote" && secureDNS(server) {
-				dns.Servers = []option.DNSServerOptions{server}
-				dns.Final = server.Tag
-				break
+			if server.Tag == "" {
+				continue
+			}
+			if !secureDNS(server) {
+				switch server.Options.(type) {
+				case *option.HostsDNSServerOptions, *option.FakeIPDNSServerOptions:
+					if server.Tag == "dns-remote" {
+						continue
+					}
+				default:
+					continue
+				}
+			}
+			dns.Servers = append(dns.Servers, server)
+			allowed[server.Tag] = true
+		}
+		if allowed["dns-remote"] {
+			dns.Final = "dns-remote"
+			if allowed[o.DNS.Final] {
+				dns.Final = o.DNS.Final
+			}
+			if valid {
+				for _, rule := range o.DNS.Rules {
+					a := &rule.DefaultOptions.DNSRuleAction
+					if rule.Type == "logical" {
+						a = &rule.LogicalOptions.DNSRuleAction
+					}
+					switch a.Action {
+					case "route", "":
+						if !allowed[a.RouteOptions.Server] {
+							a.RouteOptions.Server = "dns-remote"
+						}
+					case "evaluate":
+						if !allowed[a.EvaluateOptions.Server] {
+							a.EvaluateOptions.Server = "dns-remote"
+						}
+					}
+					dns.Rules = append(dns.Rules, rule)
+				}
 			}
 		}
 	}
-	if len(dns.Servers) == 0 {
+	if dns.Final == "" {
+		route.Rules = []option.Rule{hijack}
 		// Never let sing-box install its implicit local DNS fallback.
 		valid = false
 		stub := &option.RemoteDNSServerOptions{}
@@ -130,6 +182,13 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 	clean := option.Options{Log: o.Log, Route: route, DNS: dns, Outbounds: []option.Outbound{{Tag: tag, Type: kind, Options: &settings{}}}}
 	for _, in := range o.Inbounds {
 		if in.Type == "tun" {
+			tun := in.Options.(*option.TunInboundOptions)
+			tun.AutoRoute = true
+			tun.DNSMode = "hijack"
+			tun.RouteAddress = nil
+			tun.RouteAddressSet = nil
+			tun.RouteExcludeAddress = nil
+			tun.RouteExcludeAddressSet = nil
 			clean.Inbounds = append(clean.Inbounds, in)
 		}
 	}

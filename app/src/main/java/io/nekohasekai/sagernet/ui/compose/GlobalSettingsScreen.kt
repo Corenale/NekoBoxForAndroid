@@ -121,7 +121,7 @@ internal fun GlobalSettingsGroupScreen(
                 GlobalSettingKind.SWITCH -> {
                     val checked = switches[item.key] == true
                     ProfileSwitchRow(item.icon, item.title, checked,
-                        item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
+                        if (item.key == Key.MULTIPATH && checked) multiPathSummary() else item.fixedSummary.takeIf { it != 0 }?.let { stringResource(it) }, enabled(item),
                         dynamicSummary = item.fixedSummary == 0) { value ->
                         if (validateChange(item.key, value.toString())) {
                             switches[item.key] = value
@@ -383,6 +383,7 @@ private val GLOBAL_SETTINGS: Map<String, List<GlobalSettingItem>> = mapOf(
         list("udpNatFiltering", R.drawable.ic_baseline_security_24, R.string.udp_nat_filtering, R.array.udp_nat_behavior_entries, R.array.udp_nat_behavior_values, R.string.udp_nat_filtering_summary),
         text("udpNatMax", R.drawable.ic_baseline_tune_24, R.string.udp_nat_max),
         sw("meteredNetwork", R.drawable.ic_device_data_usage, R.string.metered, R.string.metered_summary),
+        sw(Key.MULTIPATH, R.drawable.ic_baseline_call_split_24, R.string.mp_title, R.string.mp_warning),
         sw("acquireWakeLock", R.drawable.baseline_developer_board_24, R.string.acquire_wake_lock, R.string.acquire_wake_lock_summary),
         list("trafficFragmentation", R.drawable.ic_baseline_call_split_24, R.string.traffic_fragmentation, R.array.traffic_fragmentation_entry, R.array.traffic_fragmentation_value),
         text("fragmentLength", R.drawable.ic_baseline_format_align_left_24, R.string.fragment_length),
@@ -496,3 +497,39 @@ private val GLOBAL_SETTINGS: Map<String, List<GlobalSettingItem>> = mapOf(
         action("runStorageMaintenance", R.drawable.ic_device_data_usage, R.string.run_storage_maintenance, R.string.run_storage_maintenance_summary),
     ),
 )
+
+@Composable
+private fun multiPathSummary(): String {
+    val activity = LocalContext.current as? io.nekohasekai.sagernet.ui.MainActivity
+    var rows by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(activity) {
+        while (true) {
+            val service = activity?.connection?.service
+            val snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { service?.multiPathStatus }.getOrNull().orEmpty()
+            }
+            rows = snapshot.split(';')
+            delay(1_000)
+        }
+    }
+    var text = stringResource(R.string.mp_warning)
+    for (index in 0..1) {
+        val fields = rows.getOrNull(index).orEmpty().split(',')
+        val state = when (fields.first()) {
+            "ready" -> R.string.mp_ready
+            "checking" -> R.string.mp_checking
+            "missing" -> R.string.mp_missing
+            "invalid" -> R.string.mp_invalid
+            "denied" -> R.string.mp_denied
+            "unsupported" -> R.string.mp_unsupported
+            "failed" -> R.string.mp_failed
+            else -> R.string.mp_off
+        }
+        val name = stringResource(if (index == 0) R.string.mp_wifi else R.string.mp_mobile)
+        text += "\n$name · " + stringResource(state)
+        if (fields.size == 4) {
+            text += "\n" + stringResource(R.string.mp_counts, fields[1], fields[2], fields[3])
+        }
+    }
+    return text
+}

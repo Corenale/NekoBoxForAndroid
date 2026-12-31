@@ -47,6 +47,7 @@ internal class GlobalSettingsController(
     }
 
     fun isVisible(key: String): Boolean = when (key) {
+        Key.MULTIPATH -> DataStore.serviceMode == Key.MODE_VPN
         "configureCustomTheme" -> DataStore.appTheme == Theme.CUSTOM && CustomTheme.isSupported
         Key.CONFIGURE_TOOLBAR_LAYOUT -> DataStore.useToolbar
         Key.TPROXY_TETHERING -> DataStore.serviceMode == Key.MODE_TPROXY

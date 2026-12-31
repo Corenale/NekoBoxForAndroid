@@ -70,6 +70,7 @@ private val primaryDestinations = listOf(
 )
 
 private val utilityDestinations = listOf(
+    DrawerDestination(R.id.nav_multipath, R.string.mp_name, R.drawable.ic_baseline_call_split_24),
     DrawerDestination(R.id.nav_logcat, R.string.menu_log, R.drawable.ic_baseline_bug_report_24),
     DrawerDestination(R.id.nav_tools, R.string.menu_tools, R.drawable.baseline_construction_24),
 )

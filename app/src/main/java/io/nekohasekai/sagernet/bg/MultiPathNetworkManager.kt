@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import io.nekohasekai.sagernet.SagerNet
 import libcore.MultiPathPlatform
@@ -17,6 +18,8 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     )
     private val cm = SagerNet.connectivity
     private val callbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
+    private val metrics = MultiPathMetrics(SystemClock.elapsedRealtime())
+    private val initialHosts = probeHosts()
     private val events = ArrayDeque<String>()
     private var previous = listOf("", "")
     private var anyReady: Boolean? = null
@@ -30,6 +33,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     private fun record() {
         previous = slots.mapIndexed { index, slot ->
+            metrics.transition(index, SystemClock.elapsedRealtime(), slot.ready, false)
             val key = "${slot.physical} generation=${slot.generation} ${slot.status} ${slot.error} failures=${slot.failures}"
             if (key != previous[index]) event((if (index == 0) "Wi-Fi " else "Cellular ") + key)
             key
@@ -132,13 +136,44 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     override fun report(channel: Int, generation: Long, state: String, active: Long, up: Long, down: Long) {
         val slot = slots[channel]
         if (!closed && slot.generation == generation && generation > 0) {
+            if (state.startsWith("retry:") && slot.status != "retry") metrics.failures[channel]++
             slot.report(state, active, up, down, System.currentTimeMillis())
             if (state != "stats") record()
+            // The existing Go observers report once a second per channel.
+            // Use one clock source, even if the two reports are out of phase.
+            if (state == "stats" && channel == slots.indexOfFirst { it.generation > 0 }) {
+                metrics.sample(SystemClock.elapsedRealtime(), counters())
+            }
         }
     }
 
     @Synchronized
     fun snapshot() = slots.joinToString(";") { it.snapshot() } + ";" + events.joinToString("\n")
+
+    private fun counters() = slots.flatMap { listOf(it.up, it.down) }
+
+    // One atomic snapshot. Send only new samples after the initial backfill.
+    @Synchronized
+    fun dashboard(epoch: Long, after: Long, action: Int): String {
+        val now = SystemClock.elapsedRealtime()
+        if (epoch == metrics.epoch) {
+            if (action == 1) metrics.reset(now, counters())
+            if (action == 2) events.clear()
+        }
+        val header = listOf(metrics.start, metrics.epoch, now, metrics.peaks[0], metrics.peaks[1],
+            initialHosts.hashCode()).joinToString(",")
+        val channels = slots.mapIndexed { i, slot ->
+            val fields = slot.snapshot().split(',').toMutableList()
+            fields[2] = metrics.bytes(2*i, slot.up).toString()
+            fields[3] = metrics.bytes(2*i+1, slot.down).toString()
+            fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
+        }
+        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
+        val points = metrics.history.asReversed().asSequence().takeWhile { epoch != metrics.epoch || it.time > after }
+            .toList().asReversed()
+            .joinToString("|") { it.encode() }
+        return listOf(header, channels[0], channels[1], points, events.joinToString("\n")).joinToString(";")
+    }
 
     override fun close() {
         val registered = synchronized(this) {

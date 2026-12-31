@@ -994,6 +994,7 @@ class MainActivity :
                 displayFragment(AdblockSettingsFragment())
             }
 
+            R.id.nav_multipath -> displayFragment(MultiPathFragment())
             R.id.nav_settings -> {
                 displayFragment(SettingsFragment())
             }

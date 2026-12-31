@@ -39,11 +39,16 @@ jobs:
         with:
           go-version: '1.25.5'
           cache-dependency-path: libcore/go.sum
+      # Hash the tracked trees without following buildScript/nkmr.
+      - name: Compute LibCore cache key
+        id: sources
+        run: |
+          echo "key=$(git rev-parse HEAD:libcore HEAD:buildScript HEAD:.github/workflows/preview.yml | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v5
         id: core
         with:
           path: app/libs/libcore.aar
-          key: preview-core-${{ hashFiles('.github/workflows/preview.yml', 'buildScript/**', 'libcore/**') }}
+          key: preview-core-${{ steps.sources.outputs.key }}
       - name: Build LibCore
         if: steps.core.outputs.cache-hit != 'true'
         run: |

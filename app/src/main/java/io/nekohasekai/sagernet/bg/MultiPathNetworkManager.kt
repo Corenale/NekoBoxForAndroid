@@ -501,13 +501,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             fields[3] = metrics.bytes(2*i+1, slot.down).toString()
             fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
         }
+        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
         val policy = org.json.JSONObject().put("timing", lifecycle.values()).put("name",rule.name).put("default",rule.default)
             .put("route",rule.route.name).put("mode",rule.mode.name).put("prefer",plan.prefer)
             .put("wifi",plan.wifi).put("mobile",plan.mobile).put("main",mainName).put("custom",wifiName)
             .put("missing",route == "blocked" && !pending).put("permission",!identity.known)
-            .put("hot",rule.hot).put("pending",pending).toString()
-        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
-        policy.put("balance", balanceView).put("probes", history.encode())
+            .put("hot",rule.hot).put("pending",pending)
+            .put("balance", balanceView).put("probes", history.encode()).toString()
         val points = metrics.history.asReversed().asSequence().takeWhile { epoch != metrics.epoch || it.time > after }
             .toList().asReversed()
             .joinToString("|") { it.encode() }

@@ -68,11 +68,13 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 		}
 	}
 	var raw []byte
-	valid := supported(profile)
-	if valid {
+	valid := true
+	if supported(profile) {
 		var err error
 		raw, err = profile.MarshalJSONContext(ctx)
-		valid = err == nil
+		if err != nil {
+			raw = nil
+		}
 	}
 	route := &option.RouteOptions{Final: tag, AutoDetectInterface: true}
 	if o.Route != nil {
@@ -209,6 +211,9 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 					default:
 						encoded = []byte(route)
 					}
+				}
+				if len(encoded) == 0 {
+					return nil, unavailable
 				}
 				if err := p.UnmarshalJSONContext(child, encoded); err != nil {
 					return nil, err

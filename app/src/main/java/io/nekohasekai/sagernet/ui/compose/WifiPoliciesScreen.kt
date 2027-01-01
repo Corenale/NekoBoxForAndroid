@@ -131,6 +131,10 @@ private fun PolicyEditor(original: WifiPolicy, failure: Boolean, cancel: () -> U
             }.sortedBy { it.group }
         }
     }
+    val matches = remember(choices, query) {
+        val term = query.trim()
+        choices.asSequence().filter { "${it.group} ${it.name}".contains(term, true) }.take(20).toList()
+    }
     val addresses = macs.split(',', ' ', '\n').filter { it.isNotEmpty() }.map { it.lowercase() }.toSet()
     val valid = (r.default || (r.name.isNotBlank() && r.ssid.isNotBlank())) && addresses.all(::validMac) &&
         seconds.toIntOrNull() in 0..600 && (r.route != WifiRoute.DIRECT || r.trusted && !r.default) &&
@@ -158,9 +162,7 @@ private fun PolicyEditor(original: WifiPolicy, failure: Boolean, cancel: () -> U
                 Text(choices.find { it.id == r.profile }?.name ?: stringResource(R.string.wp_missing))
                 OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.wp_search)) }, singleLine = true)
             }
-            items(remember(choices, query) {
-                choices.filter { "${it.group} ${it.name}".contains(query.trim(), true) }.take(20)
-            }) { choice ->
+            items(matches) { choice ->
                 FilterChip(r.profile == choice.id, { r = r.copy(profile = choice.id); query = "" },
                     { Text("${choice.group} · ${choice.name}") })
             }

@@ -73,6 +73,7 @@ abstract class BoxInstance(
                 config.routingCachePath.orEmpty(),
                 config.profileTagMap[profile.id].orEmpty(),
                 manager,
+                manager.signal,
             )
         } else if (config.routingAssetsPath != null && config.routingCachePath != null) {
             Libcore.newSingBoxInstanceWithPaths(

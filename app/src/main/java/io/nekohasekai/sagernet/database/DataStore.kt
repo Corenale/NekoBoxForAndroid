@@ -311,6 +311,8 @@ object DataStore : OnPreferenceDataStoreChangeListener {
     var overloadWatchdog by configurationStore.boolean(Key.OVERLOAD_WATCHDOG) { false }
     var memoryLimit by configurationStore.stringToLong(Key.MEMORY_LIMIT) { 0L }
     var enableMultiPath by configurationStore.boolean(Key.MULTIPATH) { false }
+    var mpStartup by configurationStore.int("mpStartup") { 5 }
+    var mpRecovery by configurationStore.int("mpRecovery") { 3 }
     var mpProbeHosts by configurationStore.string(Key.MP_HOSTS) { "" }
     var acquireWakeLock by configurationStore.boolean(Key.ACQUIRE_WAKE_LOCK)
     var hideFromRecentApps by configurationStore.boolean(Key.HIDE_FROM_RECENT_APPS)

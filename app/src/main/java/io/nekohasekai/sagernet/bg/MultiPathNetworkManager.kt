@@ -9,6 +9,9 @@ import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import io.nekohasekai.sagernet.SagerNet
 import libcore.MultiPathPlatform
+import libcore.Libcore
+import kotlinx.coroutines.channels.Channel
+import io.nekohasekai.sagernet.database.DataStore
 import kotlinx.coroutines.*
 import io.nekohasekai.sagernet.database.AppData
 
@@ -23,7 +26,32 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private val initialHosts = probeHosts()
     private val events = ArrayDeque<String>()
     private var previous = listOf("", "")
-    private var anyReady: Boolean? = null
+    private val startup = DataStore.mpStartup.takeIf { it in startupOptions } ?: 5
+    private val recovery = DataStore.mpRecovery.takeIf { it in recoveryOptions } ?: 3
+    val signal = Libcore.newMultiPathSignal(startup, recovery)
+    private val lifecycle = MultiPathRecovery(metrics.start) { event("phase $it") }
+    private val rulesReader = WifiRules.Reader()
+    private val observer = object : android.os.FileObserver(
+        SagerNet.application.noBackupFilesDir.path, android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE
+    ) {
+        override fun onEvent(event: Int, path: String?) {
+            if (path == WifiRules.file.name) wake()
+        }
+    }
+    private val changes = Channel<Unit>(Channel.CONFLATED)
+    private var resolving = true
+    private var hasOnlyRules = false
+    private var wifiCaps = false
+    private var lastProfileCheck = -1000L
+    private var loadedId = -1L
+    private var loadedLabel = ""
+    private var loadedRoute = "blocked"
+
+    private fun wake() { changes.trySend(Unit) }
+
+    private fun updateRecovery() {
+        lifecycle.update(SystemClock.elapsedRealtime(), slots[0].ready, slots[1].ready, plan, signal.snapshot())
+    }
 
     override fun probeHosts() = io.nekohasekai.sagernet.database.DataStore.mpProbeHosts
 
@@ -39,9 +67,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             if (key != previous[index]) event((if (index == 0) "Wi-Fi " else "Cellular ") + key)
             key
         }
-        val online = slots.any { it.ready }
-        if (online != anyReady) event(if (online) "VPN available" else "No available VPN channels")
-        anyReady = online
+        updateRecovery()
     }
     private var closed = false
 
@@ -73,13 +99,15 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         return runCatching {
             val association = WifiRules.identity()
             if (!association.known) return WifiIdentity()
-            val candidates = cm.allNetworks.filter {
-                val caps = cm.getNetworkCapabilities(it)
-                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            }
+            val candidates = wifiNetworks()
             if (candidates.singleOrNull() != network) WifiIdentity() else association
         }.getOrDefault(WifiIdentity())
+    }
+
+    private fun wifiNetworks() = cm.allNetworks.filter {
+        val caps = cm.getNetworkCapabilities(it)
+        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
     }
 
     private fun revoke() {
@@ -87,15 +115,30 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         route = "blocked"
         pending = true
         slots[0].rotate()
+        signal.notifyChange()
     }
 
     private fun refreshPolicy() {
         val (network, revision) = synchronized(this) { slots[0].network to wifiRevision }
-        val rules = WifiRules.read()
+        val rules = rulesReader.read()
         val observed = identify(network)
+        val present = network == null && wifiNetworks().isNotEmpty()
         val selected = matchWifi(rules, observed)
         val next = synchronized(this) {
             if (closed || revision != wifiRevision) return
+            hasOnlyRules = rules.any { it.enabled && !it.default && it.mode == ChannelMode.WIFI_ONLY }
+            if (policyPending(network != null, present, wifiCaps, observed, rules)) {
+                if (!resolving) {
+                    resolving = true
+                    revoke()
+                    slots[1].rotate()
+                    publishNetworks()
+                }
+                return
+            }
+            val wasResolving = resolving
+            resolving = false
+            lifecycle.resolved(SystemClock.elapsedRealtime())
             if (network != null) {
                 lossLatch = selected.takeIf { it.mode == ChannelMode.WIFI_ONLY }
             } else if (rules.none { it == lossLatch }) lossLatch = null
@@ -109,16 +152,31 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
                 event(if (rule.default) "policy default" else "policy matched")
                 event("policy changed")
             }
+            if (wasResolving) {
+                reconcile()
+                publishNetworks()
+            }
             target
         }
         val custom = next.route == WifiRoute.CUSTOM_PROFILE
-        val entity = if (custom && network != null) AppData.profiles.getById(next.profile) else null
+        val now = SystemClock.elapsedRealtime()
+        if (custom && network != null && (next.profile != loadedId || now - lastProfileCheck >= 1000)) {
+            val entity = AppData.profiles.getById(next.profile)
+            loadedRoute = runCatching { profile.load(entity) }.getOrDefault("blocked")
+            loadedLabel = entity?.mpName().orEmpty()
+            lastProfileCheck = now
+            loadedId = next.profile
+        } else if (!custom || network == null) {
+            loadedId = -1L
+            loadedRoute = "blocked"
+            loadedLabel = ""
+        }
         val encoded = when (next.route) {
             WifiRoute.SAME_AS_MOBILE -> ""
             WifiRoute.DIRECT -> if (observed.known && observed.hasMac && next.trusted && !next.default) "direct" else "blocked"
-            WifiRoute.CUSTOM_PROFILE -> runCatching { profile.load(entity) }.getOrDefault("blocked")
+            WifiRoute.CUSTOM_PROFILE -> loadedRoute
         }
-        val label = if (custom) entity?.mpName().orEmpty() else mainName
+        val label = if (custom) loadedLabel else mainName
         synchronized(this) {
             if (closed || revision != wifiRevision || rule != next) return
             wifiName = label
@@ -157,19 +215,26 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     fun start() {
         mainName = vpn.data.proxy?.profile?.mpName().orEmpty()
         request(0, false)
-        event("policy default")
+        event("phase starting")
+        observer.startWatching()
         scope.launch {
             while (isActive) {
                 try {
                     refreshPolicy()
+                    synchronized(this@MultiPathNetworkManager) { if (!closed) updateRecovery() }
                 } catch (e: Exception) {
                     synchronized(this@MultiPathNetworkManager) {
-                        if (!closed && !pending) revoke()
+                        if (!closed && !resolving) {
+                            resolving = true
+                            revoke()
+                            slots[1].rotate()
+                            publishNetworks()
+                        }
                     }
                 }
-                delay(1000)
+                withTimeoutOrNull(1000) { changes.receive() }
             }
-        }
+        }.invokeOnCompletion { rulesReader.close() }
     }
 
     private fun release(i: Int) {
@@ -212,7 +277,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
             override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
                 synchronized(this@MultiPathNetworkManager) {
-                    if (!closed && requests[i] === this && slot.blocked(network, blocked)) publishNetworks()
+                    if (!closed && requests[i] === this && slot.blocked(network, blocked)) { publishNetworks(); wake() }
                 }
             }
         }
@@ -233,8 +298,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (!available && slot.network != network) return
         if (slot === slots[0] && (lost || available && slot.network != network)) {
             wifiRevision++
+            if (available && hasOnlyRules && !resolving) {
+                resolving = true
+                slots[1].rotate()
+            }
             revoke()
         }
+        if (slot === slots[0]) wifiCaps = !lost && caps != null
         val suspended = caps != null && Build.VERSION.SDK_INT >= 28 &&
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
         slot.physical = when {
@@ -255,9 +325,11 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             else -> slot.capabilities(network, valid)
         }
         if (changed) publishNetworks() else record()
+        wake()
     }
 
     private fun publishNetworks() {
+        signal.notifyChange()
         record()
         if (vpn.conn != null) runCatching { vpn.updateUnderlyingNetwork() }
     }
@@ -267,7 +339,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     @Synchronized
     override fun generation(channel: Int): Long {
-        if (closed || (channel == 0 && (!plan.wifi || pending || route == "blocked")) ||
+        if (closed || resolving || (channel == 0 && (!plan.wifi || pending || route == "blocked")) ||
             (channel == 1 && !plan.mobile)) return 0
         return slots[channel].generation
     }
@@ -280,6 +352,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (channel == 0 && route == "direct" && (identify(network) != identity || !identity.known || !identity.hasMac)) {
             wifiRevision++
             revoke()
+            wake()
             error("Wi-Fi identity changed")
         }
         return network
@@ -303,7 +376,10 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         val slot = slots[channel]
         if (!closed && this.generation(channel) == generation && generation > 0) {
             if (state.startsWith("retry:") && slot.status != "retry") metrics.failures[channel]++
+            val ready = slot.ready
+            if (state == "checking" && !ready && slot.status != "retry") event("phase init$channel")
             slot.report(state, active, up, down, System.currentTimeMillis())
+            if (ready != slot.ready) wake()
             if (state != "stats") {
                 if (state == "unsupported" && channel == 0) event("policy unavailable")
                 record()
@@ -330,14 +406,16 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             if (action == 2) events.clear()
         }
         val header = listOf(metrics.start, metrics.epoch, now, metrics.peaks[0], metrics.peaks[1],
-            initialHosts.hashCode()).joinToString(",")
+            initialHosts.hashCode(), startup, recovery,
+            lifecycle.state(slots.count { it.ready }, plan,
+                (resolving && hasOnlyRules && wifiCaps) || (!plan.mobile && rule.blockLoss && slots[0].network == null), recovery)).joinToString(",")
         val channels = slots.mapIndexed { i, slot ->
             val fields = slot.snapshot().split(',').toMutableList()
             fields[2] = metrics.bytes(2*i, slot.up).toString()
             fields[3] = metrics.bytes(2*i+1, slot.down).toString()
             fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
         }
-        val policy = org.json.JSONObject().put("name",rule.name).put("default",rule.default)
+        val policy = org.json.JSONObject().put("timing", lifecycle.values()).put("name",rule.name).put("default",rule.default)
             .put("route",rule.route.name).put("mode",rule.mode.name).put("prefer",plan.prefer)
             .put("wifi",plan.wifi).put("mobile",plan.mobile).put("main",mainName).put("custom",wifiName)
             .put("missing",route == "blocked" && !pending).put("permission",!identity.known)
@@ -352,6 +430,8 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     override fun close() {
         val registered = synchronized(this) {
             closed = true
+            signal.shutdown()
+            observer.stopWatching()
             slots.forEach { it.clear() }
             scope.cancel()
             requests.filterNotNull().also { requests.fill(null) }

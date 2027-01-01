@@ -10,7 +10,7 @@ import org.json.JSONObject
 import java.io.File
 
 internal object WifiRules {
-    private val file get() = File(SagerNet.application.noBackupFilesDir, "multipath-wifi-v1.json")
+    val file get() = File(SagerNet.application.noBackupFilesDir, "multipath-wifi-v1.json")
 
     fun identity(): WifiIdentity = runCatching {
         val value = SagerNet.application.nativeInterface.wifiState()
@@ -19,7 +19,44 @@ internal object WifiRules {
 
     fun read(): List<WifiPolicy> {
         if (!file.exists()) return listOf(WifiPolicy())
-        val array = JSONArray(file.readText())
+        return decode(file.readText())
+    }
+
+    // The writer always replaces the file. Holding the opened inode prevents
+    // reuse between checks, even on filesystems with coarse timestamps.
+    class Reader : AutoCloseable {
+        private var stream: java.io.FileInputStream? = null
+        private var cached = listOf(WifiPolicy())
+
+        @Synchronized
+        fun read(): List<WifiPolicy> {
+            if (!file.exists()) {
+                close()
+                return listOf(WifiPolicy())
+            }
+            val opened = stream
+            if (opened != null && android.system.Os.fstat(opened.fd).st_ino == android.system.Os.stat(file.path).st_ino) return cached
+            close()
+            val next = file.inputStream()
+            try {
+                cached = decode(next.readBytes().toString(Charsets.UTF_8))
+                stream = next
+                return cached
+            } catch (e: Exception) {
+                next.close()
+                throw e
+            }
+        }
+
+        @Synchronized
+        override fun close() {
+            stream?.close()
+            stream = null
+        }
+    }
+
+    private fun decode(raw: String): List<WifiPolicy> {
+        val array = JSONArray(raw)
         return List(array.length()) { i ->
             val o = array.getJSONObject(i)
             WifiPolicy(o.getString("id"), o.getString("name"), o.getString("ssid"),

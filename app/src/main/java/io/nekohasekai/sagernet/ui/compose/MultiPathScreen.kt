@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -55,7 +56,7 @@ private data class Channel(val fields: List<String>) {
 
 private data class Dashboard(
     val start: Long, val epoch: Long, val now: Long, val peaks: List<Double>,
-    val pending: Boolean, val links: List<Channel>, val points: List<MpPoint>, val log: List<String>, val policy: org.json.JSONObject,
+    val phase: String, val pending: Boolean, val links: List<Channel>, val points: List<MpPoint>, val log: List<String>, val policy: org.json.JSONObject,
 ) {
     fun rate(index: Int) = points.lastOrNull()?.takeIf { now - it.time < 2500 }?.rates?.get(index) ?: 0.0
     fun speed(direction: Int) = rate(direction) + rate(direction + 2)
@@ -66,7 +67,7 @@ private class Feed {
     var connected by mutableStateOf(false)
     var action by mutableIntStateOf(0)
 
-    suspend fun update(service: ISagerNetService?, compact: Boolean, savedHosts: Int) {
+    suspend fun update(service: ISagerNetService?, compact: Boolean, savedHosts: String) {
         val old = data
         val command = action
         action = 0
@@ -89,7 +90,7 @@ private class Feed {
             MpPoint(cells.first().toLong(), cells.drop(1).map(String::toDouble))
         }
         data = Dashboard(h[0].toLong(), epoch, now, listOf(h[3].toDouble(), h[4].toDouble()),
-            h[5].toInt() != savedHosts, (1..2).map { Channel(parts[it].split(',')) },
+            h[8], h.subList(5, 8).joinToString(",") != savedHosts, (1..2).map { Channel(parts[it].split(',')) },
             (points + added).takeLast(900).dropWhile { now - it.time > 900000 },
             parts[4].lines().filter { it.isNotBlank() },
             parts.getOrNull(5)?.let { org.json.JSONObject(String(android.util.Base64.decode(it, android.util.Base64.NO_WRAP))) } ?: org.json.JSONObject())
@@ -100,7 +101,11 @@ private class Feed {
         return when {
             !connected -> R.string.mp_disconnected
             d == null && !enabled -> R.string.mp_disabled
-            d == null || !enabled || d.pending -> R.string.mp_pending
+            d == null -> R.string.mr_stopped
+            !enabled || d.pending -> R.string.mp_pending
+            d.phase == "unavailable" -> R.string.mp_none
+            d.phase == "connected" && !d.links.all { it.ready } -> R.string.mp_connected
+            d.phase != "connected" -> phaseLabel(d.phase)
             d.links.all { it.ready } -> R.string.mp_both
             d.links.any { it.ready } -> R.string.mp_one
             d.links.any { it.state in listOf("checking","fallback") } -> R.string.mp_checking
@@ -116,7 +121,7 @@ private fun rememberFeed(service: ServiceProvider, compact: Boolean = false, pau
     LaunchedEffect(owner, paused) {
         if (paused) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val savedHosts = withContext(Dispatchers.IO) { DataStore.mpProbeHosts.hashCode() }
+            val savedHosts = withContext(Dispatchers.IO) { listOf(DataStore.mpProbeHosts.hashCode(), DataStore.mpStartup, DataStore.mpRecovery).joinToString(",") }
             while (true) {
                 feed.update(service(), compact, savedHosts)
                 delay(1000)
@@ -430,7 +435,7 @@ private fun Events(feed: Feed) {
             when (filter) {
                 1 -> "Wi-Fi" in line
                 2 -> "Cellular" in line
-                3 -> listOf(" retry ", " unsupported ", " denied ", "No available").any(line::contains)
+                3 -> listOf(" retry ", " unsupported ", " denied ", "No available", "_timeout", "phase unavailable", "phase limit").any(line::contains)
                 4 -> listOf("unvalidated", "suspended", "missing", " fallback ").any(line::contains)
                 else -> true
             }
@@ -439,6 +444,7 @@ private fun Events(feed: Feed) {
             val label = when (tokens.getOrNull(1)) {
                 "Wi-Fi" -> R.string.mp_wifi
                 "Cellular" -> R.string.mp_mobile
+                "phase" -> phaseLabel(tokens.last())
                 "policy" -> when (tokens.last()) {
                     "authorized" -> R.string.wp_authorized
                     "revoked" -> R.string.wp_revoked
@@ -485,13 +491,44 @@ private fun Events(feed: Feed) {
             if (rows.isEmpty()) Text(stringResource(R.string.mp_empty))
         }
         LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                val values = feed.data?.policy?.optString("timing").orEmpty().split(',')
+                if (values.size == 11) {
+                    val labels = stringArrayResource(R.array.mr_metrics)
+                    labels.forEachIndexed { index, name ->
+                        val value = values[index]
+                        Text(name + " · " + when {
+                            value == "-1" -> "—"
+                            index < 6 -> stringResource(R.string.mr_ms, value)
+                            else -> value
+                        })
+                    }
+                }
+            }
             items(rows) { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TimeoutChoices(label: Int, options: List<Int>, value: Int, select: (Int) -> Unit) {
+    Column {
+        Text(stringResource(label))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.forEach { seconds ->
+                FilterChip(value == seconds, { select(seconds) }, {
+                    Text(if (seconds == 0) stringResource(R.string.mp_disabled) else stringResource(R.string.mr_seconds, seconds))
+                })
+            }
         }
     }
 }
 
 @Composable
 private fun Options(done: () -> Unit) {
+    var startup by rememberSaveable { mutableIntStateOf(DataStore.mpStartup) }
+    var recovery by rememberSaveable { mutableIntStateOf(DataStore.mpRecovery) }
     var hosts by rememberSaveable { mutableStateOf(DataStore.mpProbeHosts) }
     val valid = hosts.isBlank() || hosts.lowercase().split(',', ' ', '\n').filter { it.isNotBlank() }.distinct().let { values ->
         values.size in 2..3 && values.all { it.length <= 253 && Regex("""[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+""").matches(it) }
@@ -499,8 +536,12 @@ private fun Options(done: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item { Text(stringResource(R.string.mp_hosts)) }
         item { OutlinedTextField(hosts, { hosts = it }, Modifier.fillMaxWidth(), isError = !valid) }
+        item { Text(stringResource(R.string.mr_options), style = MaterialTheme.typography.titleLarge) }
+        item { TimeoutChoices(R.string.mr_start, startupOptions, startup) { startup = it } }
+        item { TimeoutChoices(R.string.mr_recover, recoveryOptions, recovery) { recovery = it } }
+        item { Text(stringResource(R.string.mr_hint)) }
         item { Text(stringResource(R.string.mp_restart)) }
-        item { Button(onClick = { DataStore.mpProbeHosts = hosts.trim(); done() }, enabled = valid) { Text(stringResource(R.string.mp_save)) } }
+        item { Button(onClick = { DataStore.mpProbeHosts = hosts.trim(); DataStore.mpStartup = startup; DataStore.mpRecovery = recovery; done() }, enabled = valid) { Text(stringResource(R.string.mp_save)) } }
     }
 }
 
@@ -509,4 +550,25 @@ private fun policyName(data: Dashboard?): String = when {
     data == null -> stringResource(R.string.mp_off)
     data.policy.optBoolean("default") -> stringResource(R.string.wp_default)
     else -> data.policy.optString("name")
+}
+
+private fun phaseLabel(code: String) = when (code) {
+    "starting" -> R.string.mr_starting
+    "checking" -> R.string.mr_checking
+    "degraded" -> R.string.mr_degraded
+    "blocked" -> R.string.mr_blocked
+    "recovering" -> R.string.mr_recovering
+    "stopped" -> R.string.mr_stopped
+    "resolved" -> R.string.mr_resolved
+    "init0" -> R.string.mr_init0
+    "init1" -> R.string.mr_init1
+    "waiting" -> R.string.mr_waiting
+    "first" -> R.string.mr_first
+    "complete" -> R.string.mr_complete
+    "start_timeout" -> R.string.mr_start_timeout
+    "recover_timeout" -> R.string.mr_recover_timeout
+    "restored" -> R.string.mr_restored
+    "limit" -> R.string.mr_limit
+    "unavailable" -> R.string.mr_unavailable
+    else -> R.string.mp_none
 }

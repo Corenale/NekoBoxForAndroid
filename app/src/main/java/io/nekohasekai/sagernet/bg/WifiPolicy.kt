@@ -25,6 +25,8 @@ internal data class WifiPolicy(
     val blockLoss: Boolean = false,
     val seconds: Int = 10,
     val trusted: Boolean = false,
+    val balance: BalanceSettings? = null,
+    val global: BalanceSettings = BalanceSettings(),
 ) {
     val default get() = id == "default"
     val primary get() = when (mode) {
@@ -58,7 +60,7 @@ internal class ChannelPolicy {
     private var failedOver = false
 
     fun decide(rule: WifiPolicy, wifi: Boolean, mobile: Boolean, now: Long): Plan {
-        if (rule != last) {
+        if (rule != last && rule.copy(balance = last?.balance, global = last?.global ?: rule.global) != last) {
             last = rule
             recoveredAt = -1
             failedOver = false

@@ -55,7 +55,7 @@ private data class Channel(val fields: List<String>) {
 
 private data class Dashboard(
     val start: Long, val epoch: Long, val now: Long, val peaks: List<Double>,
-    val pending: Boolean, val links: List<Channel>, val points: List<MpPoint>, val log: List<String>,
+    val pending: Boolean, val links: List<Channel>, val points: List<MpPoint>, val log: List<String>, val policy: org.json.JSONObject,
 ) {
     fun rate(index: Int) = points.lastOrNull()?.takeIf { now - it.time < 2500 }?.rates?.get(index) ?: 0.0
     fun speed(direction: Int) = rate(direction) + rate(direction + 2)
@@ -91,7 +91,8 @@ private class Feed {
         data = Dashboard(h[0].toLong(), epoch, now, listOf(h[3].toDouble(), h[4].toDouble()),
             h[5].toInt() != savedHosts, (1..2).map { Channel(parts[it].split(',')) },
             (points + added).takeLast(900).dropWhile { now - it.time > 900000 },
-            parts[4].lines().filter { it.isNotBlank() })
+            parts[4].lines().filter { it.isNotBlank() },
+            parts.getOrNull(5)?.let { org.json.JSONObject(String(android.util.Base64.decode(it, android.util.Base64.NO_WRAP))) } ?: org.json.JSONObject())
     }
 
     fun status(enabled: Boolean): Int {
@@ -174,6 +175,7 @@ internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: 
     Scaffold(topBar = {
         TopAppBar(title = { Text(stringResource(when (page) {
             "events" -> R.string.mp_events
+            "rules" -> R.string.wp_rules
             "options" -> R.string.mp_options
             else -> R.string.mp_name
         })) }, navigationIcon = {
@@ -186,6 +188,7 @@ internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: 
     }) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (page) {
+                "rules" -> WifiPoliciesScreen(policyName(feed.data))
                 "events" -> Events(feed)
                 "options" -> Options { navigate("home") }
                 else -> Home(feed, units, enabled, navigate)
@@ -204,6 +207,7 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
             Text(stringResource(feed.status(enabled)), style = MaterialTheme.typography.titleLarge)
             feed.data?.let { Text(stringResource(R.string.mp_duration, duration(it.now - it.start))) }
             FlowRow {
+                TextButton(onClick = { navigate("rules") }) { Text(stringResource(R.string.wp_rules)) }
                 TextButton(onClick = { navigate("events") }) { Text(stringResource(R.string.mp_events)) }
                 TextButton(onClick = { navigate("options") }) { Text(stringResource(R.string.mp_options)) }
             }
@@ -211,6 +215,12 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
         }
         item {
             val d = feed.data ?: return@item
+            Panel(stringResource(R.string.wp_active, policyName(d))) {
+                Text(stringResource(modeLabel(ChannelMode.valueOf(d.policy.getString("mode")))))
+                Text(stringResource(routeLabel(WifiRoute.valueOf(d.policy.getString("route")))))
+                if (d.policy.optBoolean("permission") && d.links[0].physical != "missing") Text(stringResource(R.string.wp_unknown))
+            }
+            Spacer(Modifier.height(12.dp))
             Panel(stringResource(R.string.mp_combined)) {
                 for (i in listOf(1, 0)) {
                     Text((if (i == 1) "↓ " else "↑ ") + units.rate(d.speed(i)),
@@ -319,16 +329,35 @@ private fun LinkCard(d: Dashboard, i: Int, units: Units) {
             runCatching { SagerNet.application.nativeInterface.wifiState().substringBeforeLast(',') }.getOrDefault("")
         } else mobileType()
     }
+    val policy = d.policy
+    val direct = i == 0 && policy.optString("route") == "DIRECT"
+    val disabled = !policy.optBoolean(if (i == 0) "wifi" else "mobile")
+    val mode = ChannelMode.valueOf(policy.getString("mode"))
+    val primary = WifiPolicy(mode = mode).primary
+    val preferred = policy.optInt("prefer", -1)
+    val state = when {
+        disabled -> R.string.wp_disabled
+        i == 0 && policy.optBoolean("pending") -> R.string.mp_checking
+        i == 0 && (policy.optBoolean("missing") || c.state == "unsupported") -> R.string.wp_missing
+        direct && c.ready -> R.string.wp_direct
+        c.ready -> R.string.mp_ready
+        else -> mpLabel(c.state)
+    }
     Panel(name) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(if (i == 0) R.drawable.mp_wifi_icon else R.drawable.ic_communication_phonelink_ring),
                 null, Modifier.size(28.dp), tint = palette()[i])
             Spacer(Modifier.width(10.dp))
-            Text(stringResource(if (c.ready) R.string.mp_ready else mpLabel(c.state)),
+            Text(stringResource(state),
                 color = if (c.ready) palette()[1] else MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium)
         }
         if (identity.isNotBlank()) Text(identity)
+        if (!direct) Text("VPN · " + policy.optString(if (i == 0) "custom" else "main"))
+        if (primary >= 0) {
+            Text(stringResource(if (i == primary) R.string.wp_primary else R.string.wp_backup))
+            if (!disabled && c.ready && i != preferred) Text(stringResource(if (i == primary) R.string.wp_waiting else R.string.wp_hot))
+        }
         Text(stringResource(R.string.mp_physical, stringResource(mpLabel(c.physical))))
         Text("↓ " + units.rate(d.rate(i*2+1)) + "   ↑ " + units.rate(d.rate(i*2)))
         Text(stringResource(R.string.mp_counts, f[1], units.bytes(c.up), units.bytes(c.down)))
@@ -410,6 +439,18 @@ private fun Events(feed: Feed) {
             val label = when (tokens.getOrNull(1)) {
                 "Wi-Fi" -> R.string.mp_wifi
                 "Cellular" -> R.string.mp_mobile
+                "policy" -> when (tokens.last()) {
+                    "authorized" -> R.string.wp_authorized
+                    "revoked" -> R.string.wp_revoked
+                    "changed" -> R.string.wp_changed
+                    "matched" -> R.string.wp_matched
+                    "released" -> R.string.wp_released
+                    "standby" -> R.string.wp_hot
+                    "failover" -> R.string.wp_failover
+                    "restored" -> R.string.wp_restored
+                    "unavailable" -> R.string.wp_missing
+                    else -> R.string.wp_default
+                }
                 "VPN" -> R.string.mp_ready
                 else -> R.string.mp_none
             }
@@ -461,4 +502,11 @@ private fun Options(done: () -> Unit) {
         item { Text(stringResource(R.string.mp_restart)) }
         item { Button(onClick = { DataStore.mpProbeHosts = hosts.trim(); done() }, enabled = valid) { Text(stringResource(R.string.mp_save)) } }
     }
+}
+
+@Composable
+private fun policyName(data: Dashboard?): String = when {
+    data == null -> stringResource(R.string.mp_off)
+    data.policy.optBoolean("default") -> stringResource(R.string.wp_default)
+    else -> data.policy.optString("name")
 }

@@ -55,6 +55,11 @@ internal class MultiPathLink<T>(val transport: Int) {
         failures = 0
         retryAt = 0
     }
+    fun rotate() {
+        retire()
+        if (network != null) refresh()
+    }
+
     private var sequence = 0L
     private var eligible = false
     private var blocked = false

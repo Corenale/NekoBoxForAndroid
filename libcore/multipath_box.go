@@ -5,6 +5,8 @@ import "context"
 // MultiPathPlatform is supplied only by the running Android VPN instance.
 type MultiPathPlatform interface {
 	ProbeHosts() string
+	Preferred() int32
+	WifiRoute(generation int64) string
 	Generation(channel int32) int64
 	BindTransport(fd, channel int32, generation int64) error
 	ResolveEndpoint(host string, channel int32, generation int64) (string, error)

@@ -194,7 +194,7 @@ func TestIsolatedProfileRegistries(t *testing.T) {
 	server.Server = "1.1.1.1"
 	opts := option.Options{DNS: &option.DNSOptions{}, Outbounds: []option.Outbound{{Type: "direct", Tag: "direct"}, {Type: "vless", Tag: "selected", Options: &option.VLESSOutboundOptions{ServerOptions: option.ServerOptions{Server: "example.com", ServerPort: 443}}}}}
 	opts.DNS.Servers = []option.DNSServerOptions{{Type: "udp", Tag: "dns-remote", Options: server}}
-	Configure(ctx, &opts, reg, &fakePlatform{}, "selected")
+	Configure(ctx, &opts, reg, policyPlatform{&fakePlatform{}, -1, `{"type":"vless","server":"wifi.example","server_port":8443}`}, "selected")
 	if len(opts.Outbounds) != 1 || opts.Route.Final != tag || server.Detour != tag {
 		t.Fatal("unsafe route graph")
 	}
@@ -214,6 +214,9 @@ func TestIsolatedProfileRegistries(t *testing.T) {
 		if _, e = g.build(l, scope); e != nil {
 			t.Fatal(e)
 		}
+	}
+	if seen[0].(*transport).endpoint.Fqdn != "wifi.example" || seen[1].(*transport).endpoint.Fqdn != "example.com" {
+		t.Fatal("wrong channel profile")
 	}
 	if seen[0] == seen[1] || service.FromContext[adapter.OutboundManager](ctx) != nil {
 		t.Fatal("shared transport")
@@ -361,4 +364,6 @@ func TestVPNOnlyRoutesAndResolverRules(t *testing.T) {
 		t.Fatal("unsafe DNS actions")
 	}
 }
-func (*fakePlatform) ProbeHosts() string { return "" }
+func (*fakePlatform) ProbeHosts() string     { return "" }
+func (*fakePlatform) Preferred() int32       { return -1 }
+func (*fakePlatform) WifiRoute(int64) string { return "" }

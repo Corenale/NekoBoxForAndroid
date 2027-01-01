@@ -14,10 +14,13 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
 )
 
 type Platform interface {
 	ProbeHosts() string
+	Preferred() int32
+	WifiRoute(generation int64) string
 	Generation(channel int32) int64
 	BindTransport(fd, channel int32, generation int64) error
 	ResolveEndpoint(host string, channel int32, generation int64) (string, error)
@@ -150,8 +153,12 @@ type group struct {
 func (g *group) pick() (*link, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	start := g.next
+	if preferred := g.platform.Preferred(); preferred == 0 || preferred == 1 {
+		start = int(preferred)
+	}
 	for offset := 0; offset < 2; offset++ {
-		i := (g.next + offset) % 2
+		i := (start + offset) % 2
 		l := g.ready[i]
 		if l != nil && !l.failed.Load() && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation {
 			g.next = 1 - i
@@ -238,6 +245,9 @@ func (g *group) watch(ctx context.Context, id int32) {
 		current.stop()
 		<-done
 		current = nil
+		if router := service.FromContext[adapter.DNSRouter](ctx); router != nil {
+			router.ClearCache()
+		}
 	}
 	defer retire()
 	for {

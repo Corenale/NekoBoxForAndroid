@@ -6,12 +6,10 @@ import androidx.core.content.FileProvider
 import io.nekohasekai.sagernet.BuildConfig
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
-import io.nekohasekai.sagernet.ktx.Logs
 import io.nekohasekai.sagernet.ktx.app
 import io.nekohasekai.sagernet.utils.CrashHandler
 import java.io.File
-import java.io.FileInputStream
-import java.io.IOException
+import io.nekohasekai.sagernet.utils.DiagnosticExport
 
 object SendLog {
     val logFile: File
@@ -21,21 +19,19 @@ object SendLog {
         append(CrashHandler.buildReportHeader())
         append("Logcat: \n\n")
 
-        try {
-            append(
-                Runtime.getRuntime().exec(arrayOf("logcat", "-d"))
-                    .inputStream.bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
-            )
-        } catch (e: IOException) {
-            Logs.w(e)
-            append("Export logcat error: ")
-            append(CrashHandler.formatThrowable(e))
-        }
-
-        append("\n\n")
-        append(getNekoLog(0).toString(Charsets.UTF_8))
+        append(systemSummary())
+        append("\nCore log\n")
+        append(coreSummary())
     }
+
+    fun systemSummary() = runCatching {
+        Runtime.getRuntime().exec(arrayOf("logcat", "-d")).inputStream
+            .bufferedReader().useLines(DiagnosticExport::summarize)
+    }.getOrDefault("[REDACTED]")
+
+    fun coreSummary() = runCatching {
+        logFile.bufferedReader().useLines(DiagnosticExport::summarize)
+    }.getOrDefault("[REDACTED]")
 
     // Create full log and send
     fun sendLog(context: Context, title: String) {
@@ -57,20 +53,5 @@ object SendLog {
                     ), context.getString(R.string.abc_shareactionprovider_share_with)
             )
         )
-    }
-
-    // Get log bytes from neko.log
-    fun getNekoLog(max: Long): ByteArray {
-        return try {
-            val file = logFile
-            val len = file.length()
-            val stream = FileInputStream(file)
-            if (max in 1 until len) {
-                stream.skip(len - max) // TODO string?
-            }
-            stream.use { it.readBytes() }
-        } catch (e: Exception) {
-            e.stackTraceToString().toByteArray()
-        }
     }
 }

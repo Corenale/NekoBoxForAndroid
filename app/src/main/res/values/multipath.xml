@@ -113,4 +113,40 @@
     <string name="wp_released">Channel released</string>
     <string name="wp_failover">Failover activated</string>
     <string name="wp_restored">Preferred channel restored</string>
+    <string name="mr_starting">Starting MultiPath</string>
+    <string name="mr_checking">Checking channels</string>
+    <string name="mr_degraded">One of two channels ready</string>
+    <string name="mr_blocked">Blocked by policy</string>
+    <string name="mr_recovering">Recovering connections</string>
+    <string name="mr_stopped">MultiPath stopped</string>
+    <string name="mr_resolved">Wi-Fi policy resolved</string>
+    <string name="mr_init0">Initializing Wi-Fi</string>
+    <string name="mr_init1">Initializing cellular</string>
+    <string name="mr_waiting">Waiting for first channel</string>
+    <string name="mr_first">First channel ready</string>
+    <string name="mr_complete">Startup completed</string>
+    <string name="mr_start_timeout">Startup timeout</string>
+    <string name="mr_recover_timeout">Recovery timeout</string>
+    <string name="mr_restored">Recovery completed</string>
+    <string name="mr_limit">Pending request limit reached</string>
+    <string name="mr_unavailable">All permitted channels unavailable</string>
+    <string name="mr_options">Connection recovery</string>
+    <string name="mr_start">Startup timeout</string>
+    <string name="mr_recover">Recovery timeout</string>
+    <string name="mr_hint">Off disables waiting only. Channel checks remain mandatory. Restart VPN after changing timeouts.</string>
+    <string name="mr_ms">%1$s ms</string>
+    <string name="mr_seconds">%1$d s</string>
+    <string-array name="mr_metrics">
+        <item>Wi-Fi policy</item>
+        <item>Wi-Fi ready</item>
+        <item>Cellular ready</item>
+        <item>First channel</item>
+        <item>All enabled channels</item>
+        <item>Last recovery</item>
+        <item>Pending requests</item>
+        <item>Resumed requests</item>
+        <item>Startup timeouts</item>
+        <item>Recovery timeouts</item>
+        <item>Queue overflows</item>
+    </string-array>
 </resources>

@@ -197,6 +197,9 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 	*o = clean
 	outbound.Register(reg, kind, func(parent context.Context, router adapter.Router, logger log.ContextLogger, name string, _ settings) (adapter.Outbound, error) {
 		g := &group{Adapter: outbound.NewAdapter(kind, name, []string{"tcp", "udp"}, nil), ctx: parent, platform: platform}
+		if source, ok := platform.(interface{ Signals() *Signals }); ok {
+			g.signals = source.Signals()
+		}
 		if valid {
 			g.build = func(l *link, scope *adapter.Scope) (adapter.Outbound, error) {
 				// Re-decode for every generation: even nested TLS and mux options are private.

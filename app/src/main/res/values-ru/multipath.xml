@@ -113,4 +113,40 @@
     <string name="wp_released">Канал освобождён</string>
     <string name="wp_failover">Переход на резерв</string>
     <string name="wp_restored">Возврат на основной канал</string>
+    <string name="mr_starting">Запуск MultiPath</string>
+    <string name="mr_checking">Проверка каналов</string>
+    <string name="mr_degraded">Работает один из двух каналов</string>
+    <string name="mr_blocked">Заблокировано правилом</string>
+    <string name="mr_recovering">Восстановление соединений</string>
+    <string name="mr_stopped">MultiPath остановлен</string>
+    <string name="mr_resolved">Правило Wi-Fi определено</string>
+    <string name="mr_init0">Инициализация Wi-Fi</string>
+    <string name="mr_init1">Инициализация мобильного канала</string>
+    <string name="mr_waiting">Ожидание первого канала</string>
+    <string name="mr_first">Первый канал готов</string>
+    <string name="mr_complete">Запуск завершён</string>
+    <string name="mr_start_timeout">Истекло время ожидания запуска</string>
+    <string name="mr_recover_timeout">Истекло время восстановления</string>
+    <string name="mr_restored">Восстановление завершено</string>
+    <string name="mr_limit">Достигнут лимит ожидающих запросов</string>
+    <string name="mr_unavailable">Все разрешённые каналы недоступны</string>
+    <string name="mr_options">Восстановление соединения</string>
+    <string name="mr_start">Ожидание при запуске</string>
+    <string name="mr_recover">Ожидание при восстановлении</string>
+    <string name="mr_hint">Отключается только ожидание. Проверки каналов остаются обязательными. После изменения времени ожидания перезапустите VPN.</string>
+    <string name="mr_ms">%1$s мс</string>
+    <string name="mr_seconds">%1$d с</string>
+    <string-array name="mr_metrics">
+        <item>Определение правила Wi-Fi</item>
+        <item>Готовность Wi-Fi</item>
+        <item>Готовность мобильной сети</item>
+        <item>Первый канал</item>
+        <item>Все включённые каналы</item>
+        <item>Последнее восстановление</item>
+        <item>Ожидают</item>
+        <item>Продолжено запросов</item>
+        <item>Тайм-ауты запуска</item>
+        <item>Тайм-ауты восстановления</item>
+        <item>Переполнения очереди</item>
+    </string-array>
 </resources>

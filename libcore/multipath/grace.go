@@ -16,12 +16,14 @@ var queueFull = errors.New("multipath pending request limit reached")
 // Signals belongs to one VPN session. Android can call Notify/Stop/Snapshot
 // while holding its manager lock: none acquire group.mu or call the platform.
 type Signals struct {
-	wake                                                               [2]chan struct{}
-	stopped                                                            chan struct{}
-	once                                                               sync.Once
-	start                                                              time.Time
-	startup, recovery                                                  time.Duration
-	pending, resumed, exceeded, waits, startupExpired, recoveryExpired atomic.Int64
+	wake                            [2]chan struct{}
+	stopped                         chan struct{}
+	once                            sync.Once
+	start                           time.Time
+	startup, recovery               time.Duration
+	pending, resumed, exceeded      atomic.Int64
+	startupWaits                    atomic.Int64
+	startupExpired, recoveryExpired atomic.Int64
 }
 
 func NewSignals(startup, recovery time.Duration) *Signals {
@@ -37,7 +39,7 @@ func (s *Signals) Notify() {
 }
 func (s *Signals) Stop() { s.once.Do(func() { close(s.stopped) }) }
 func (s *Signals) Snapshot() string {
-	return fmt.Sprintf("%d,%d,%d,%d,%d,%d", s.pending.Load(), s.resumed.Load(), s.startupExpired.Load(), s.recoveryExpired.Load(), s.exceeded.Load(), s.waits.Load())
+	return fmt.Sprintf("%d,%d,%d,%d,%d,%d", s.pending.Load(), s.resumed.Load(), s.startupExpired.Load(), s.recoveryExpired.Load(), s.exceeded.Load(), s.startupWaits.Load())
 }
 
 type bootstrapKey struct{}
@@ -159,7 +161,9 @@ func (g *group) await(ctx context.Context) (*link, error) {
 		return nil, queueFull
 	}
 	s.pending.Add(1)
-	s.waits.Add(1)
+	if !g.started {
+		s.startupWaits.Add(1)
+	}
 	changed := w.changed
 	g.mu.Unlock()
 	defer s.pending.Add(-1)

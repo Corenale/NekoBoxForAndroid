@@ -104,12 +104,8 @@ private class Feed {
             d == null -> R.string.mr_stopped
             !enabled || d.pending -> R.string.mp_pending
             d.phase == "unavailable" -> R.string.mp_none
-            d.phase == "connected" && !d.links.all { it.ready } -> R.string.mp_connected
-            d.phase != "connected" -> phaseLabel(d.phase)
-            d.links.all { it.ready } -> R.string.mp_both
-            d.links.any { it.ready } -> R.string.mp_one
-            d.links.any { it.state in listOf("checking","fallback") } -> R.string.mp_checking
-            else -> R.string.mp_none
+            d.phase == "connected" -> if (d.links.all { it.ready }) R.string.mp_both else R.string.mp_connected
+            else -> phaseLabel(d.phase)
         }
     }
 }

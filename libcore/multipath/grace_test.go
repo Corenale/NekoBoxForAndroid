@@ -3,10 +3,12 @@ package multipath
 import (
 	"context"
 	"errors"
-	M "github.com/sagernet/sing/common/metadata"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 func waitingGroup(t *testing.T) (*group, *fakePlatform) {
@@ -84,7 +86,7 @@ func TestSharedDeadlines(t *testing.T) {
 		if _, e := g.await(t.Context()); e != unavailable || time.Since(start) != 8*time.Second {
 			t.Fatal(e)
 		}
-		if g.signals.Snapshot() != "0,0,1,1,0,2" {
+		if g.signals.Snapshot() != "0,0,1,1,0,1" {
 			t.Fatal(g.signals.Snapshot())
 		}
 	})
@@ -149,6 +151,69 @@ func TestBootstrapCancellationAndStop(t *testing.T) {
 			g.mu.Unlock()
 			if g.signals.pending.Load() != 0 || time.Since(start) != 100*time.Millisecond {
 				t.Fatal("leaked waiter")
+			}
+		}
+	})
+}
+
+func TestCellFirstAndOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g, p := waitingGroup(t)
+		go func() { time.Sleep(40 * time.Millisecond); change(g, p, 0, 1) }()
+		start := time.Now()
+		if l, e := g.await(t.Context()); e != nil || l.id != 1 || time.Since(start) != 40*time.Millisecond {
+			t.Fatal(e)
+		}
+		g.signals.recovery = 0
+		change(g, p, 0, 0)
+		if _, e := g.await(t.Context()); e != unavailable || time.Since(start) != 40*time.Millisecond {
+			t.Fatal(e)
+		}
+		off := &group{platform: p, signals: NewSignals(0, 0)}
+		if _, e := off.await(t.Context()); e != unavailable || off.signals.pending.Load() != 0 {
+			t.Fatal(e)
+		}
+	})
+}
+
+func TestWatcherSignalAndRecursiveBootstrap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 5 {
+			p := &fakePlatform{}
+			g := &group{platform: p, ctx: t.Context(), signals: NewSignals(5*time.Second, 3*time.Second)}
+			built := make(chan int32, 1)
+			g.build = func(l *link, _ *adapter.Scope) (adapter.Outbound, error) {
+				// A recursive resolver or probe must fail immediately even with a live window.
+				if _, e := g.DialContext(l.ctx, "tcp", M.ParseSocksaddr("bootstrap.example:53")); e != unavailable {
+					t.Error(e)
+				}
+				built <- l.id
+				return nil, unavailable
+			}
+			scope := adapter.NewScope(t.Context(), nil)
+			start := time.Now()
+			if e := g.Start(adapter.StartStateStarted, scope); e != nil {
+				t.Fatal(e)
+			}
+			synctest.Wait()
+			p.generation[0].Store(1)
+			g.signals.Notify()
+			synctest.Wait()
+			if len(built) != 1 || <-built != 0 || time.Since(start) != 0 {
+				t.Fatal("missed immediate callback")
+			}
+			go func() {
+				if _, e := g.await(t.Context()); e != context.Canceled {
+					t.Error(e)
+				}
+			}()
+			synctest.Wait()
+			if e := scope.Close(); e != nil {
+				t.Fatal(e)
+			}
+			synctest.Wait()
+			if g.signals.pending.Load() != 0 {
+				t.Fatal("pending on shutdown")
 			}
 		}
 	})

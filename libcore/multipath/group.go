@@ -38,13 +38,22 @@ type link struct {
 	stats      *counters
 	proxy      adapter.Outbound
 	failed     atomic.Bool
+	recheck    chan struct{}
 	mu         sync.Mutex
 	live       map[*lease]struct{}
 }
 
 func newLink(ctx context.Context, id int32, gen int64, c *counters) *link {
 	ctx, cancel := context.WithCancel(ctx)
-	return &link{ctx: ctx, cancel: cancel, id: id, generation: gen, stats: c, live: make(map[*lease]struct{})}
+	return &link{ctx: ctx, cancel: cancel, id: id, generation: gen, stats: c, recheck: make(chan struct{}, 1), live: make(map[*lease]struct{})}
+}
+func (l *link) failEndpoint() {
+	if !l.failed.Swap(true) {
+		select {
+		case l.recheck <- struct{}{}:
+		default:
+		}
+	}
 }
 func (l *link) stop() {
 	l.cancel()
@@ -159,6 +168,13 @@ func (g *group) pick() (*link, error) {
 	return g.pickLocked()
 }
 func (g *group) pickLocked() (*link, error) {
+	if g.signals != nil {
+		select {
+		case <-g.signals.stopped:
+			return nil, context.Canceled
+		default:
+		}
+	}
 	start := g.next
 	if preferred := g.platform.Preferred(); preferred == 0 || preferred == 1 {
 		start = int(preferred)
@@ -333,13 +349,18 @@ func (g *group) run(l *link, done chan struct{}) {
 	for l.ctx.Err() == nil {
 		if time.Now().After(next) || (g.isReady(l) && l.failed.Load()) {
 			g.mu.Lock()
-			if l.failed.Swap(false) {
+			withdrawn := l.failed.Swap(false)
+			if withdrawn {
 				g.ready[l.id] = nil
 				state = "checking"
 				g.syncReadyLocked()
 			}
 			g.mu.Unlock()
-			report("checking")
+			if withdrawn {
+				report("withdrawn")
+			} else {
+				report("checking")
+			}
 			reason := checkHosts(l.ctx, hosts, func(ctx context.Context, host string) string { return probe(ctx, l, host) }, func(reason string) { report("fallback:" + reason) })
 			if l.failed.Load() && reason == "" {
 				reason = "server"
@@ -371,6 +392,7 @@ func (g *group) run(l *link, done chan struct{}) {
 		select {
 		case <-l.ctx.Done():
 			return
+		case <-l.recheck:
 		case <-tick.C:
 		}
 	}

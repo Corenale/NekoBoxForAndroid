@@ -24,7 +24,8 @@ internal class MultiPathLink<T>(val transport: Int) {
         down = maxOf(down, received)
         if (state == "stats") return
         val parts = state.split(':')
-        val next = parts.first()
+        if (state == "withdrawn") ready = false
+        val next = if (state == "withdrawn") "checking" else parts.first()
         if (next == status) return
         status = next
         retryAt = 0

@@ -25,6 +25,7 @@ internal class MultiPathRecovery(private val start: Long, private val emit: (Str
     private var recovered = -1L
     private var counts = List(6) { 0L }
     private var expired = false
+    private var waitingLogged = false
 
     fun resolved(now: Long) {
         if (policy < 0) {
@@ -35,7 +36,10 @@ internal class MultiPathRecovery(private val start: Long, private val emit: (Str
 
     fun update(now: Long, wifi: Boolean, mobile: Boolean, plan: Plan, snapshot: String) {
         val next = snapshot.split(',').map(String::toLong)
-        if (next[5] > counts[5] && counts[5] == 0L) emit("waiting")
+        if (!waitingLogged && next[5] > 0) {
+            waitingLogged = true
+            emit("waiting")
+        }
         if (next[4] > 0 && counts[4] == 0L) emit("limit")
         if (next[2] > counts[2] || next[3] > counts[3]) {
             expired = true

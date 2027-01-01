@@ -49,6 +49,20 @@ class MultiPathRecoveryTest {
         assertEquals("unvalidated", link.physical)
     }
 
+    @Test fun endpointFailureReleasesEconomyReserve() {
+        val wifi = MultiPathLink<Int>(1)
+        wifi.available(1, true)
+        wifi.report("ready", 0, 0, 0, 5)
+        val rule = WifiPolicy(mode = ChannelMode.WIFI_PREFERRED, hot = false)
+        val engine = ChannelPolicy()
+        assertFalse(engine.decide(rule, wifi.ready, false, 5).mobile)
+        wifi.report("checking", 0, 0, 0, 10)
+        assertTrue(wifi.ready) // routine periodic probe
+        wifi.report("withdrawn", 0, 0, 0, 11)
+        assertFalse(wifi.ready)
+        assertTrue(engine.decide(rule, wifi.ready, false, 11).mobile)
+    }
+
     @Test fun exportsOnlyKnownCategories() {
         val lines = sequenceOf("mixedPassword=secret", "clashApiSecret: secret", "UUID: 1234",
             "ERROR https://user:password@example.org/?token=abc", "PRIVATE KEY", "secret continuation",

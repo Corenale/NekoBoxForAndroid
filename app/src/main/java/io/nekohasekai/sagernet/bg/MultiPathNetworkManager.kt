@@ -25,6 +25,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private val metrics = MultiPathMetrics(SystemClock.elapsedRealtime())
     private val initialHosts = probeHosts()
     private val events = ArrayDeque<String>()
+    private val initGeneration = LongArray(2)
     private var previous = listOf("", "")
     private val startup = DataStore.mpStartup.takeIf { it in startupOptions } ?: 5
     private val recovery = DataStore.mpRecovery.takeIf { it in recoveryOptions } ?: 3
@@ -122,12 +123,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         val (network, revision) = synchronized(this) { slots[0].network to wifiRevision }
         val rules = rulesReader.read()
         val observed = identify(network)
-        val present = network == null && wifiNetworks().isNotEmpty()
+        val strict = rules.any { it.enabled && it.mode == ChannelMode.WIFI_ONLY }
+        val present = network == null && strict && (wifiNetworks().isNotEmpty() || WifiRules.identity().known)
         val selected = matchWifi(rules, observed)
         val next = synchronized(this) {
             if (closed || revision != wifiRevision) return
-            hasOnlyRules = rules.any { it.enabled && !it.default && it.mode == ChannelMode.WIFI_ONLY }
-            if (policyPending(network != null, present, wifiCaps, observed, rules)) {
+            hasOnlyRules = strict
+            if (strict && policyPending(network != null, present, wifiCaps, observed, rules)) {
                 if (!resolving) {
                     resolving = true
                     revoke()
@@ -377,7 +379,10 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (!closed && this.generation(channel) == generation && generation > 0) {
             if (state.startsWith("retry:") && slot.status != "retry") metrics.failures[channel]++
             val ready = slot.ready
-            if (state == "checking" && !ready && slot.status != "retry") event("phase init$channel")
+            if (state == "checking" && initGeneration[channel] != generation) {
+                initGeneration[channel] = generation
+                event("phase init$channel")
+            }
             slot.report(state, active, up, down, System.currentTimeMillis())
             if (ready != slot.ready) wake()
             if (state != "stats") {

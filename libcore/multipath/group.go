@@ -148,11 +148,17 @@ type group struct {
 	next     int
 	ready    [2]*link
 	stats    [2]counters
+	signals  *Signals
+	window   *window
+	started  bool
 }
 
 func (g *group) pick() (*link, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.pickLocked()
+}
+func (g *group) pickLocked() (*link, error) {
 	start := g.next
 	if preferred := g.platform.Preferred(); preferred == 0 || preferred == 1 {
 		start = int(preferred)
@@ -160,7 +166,7 @@ func (g *group) pick() (*link, error) {
 	for offset := 0; offset < 2; offset++ {
 		i := (start + offset) % 2
 		l := g.ready[i]
-		if l != nil && !l.failed.Load() && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation {
+		if g.usable(l) {
 			g.next = 1 - i
 			return l, nil
 		}
@@ -173,8 +179,17 @@ func openSession[T io.Closer](g *group, ctx context.Context, dial func(context.C
 	var zero T
 	var previous *link
 	for range 2 {
-		l, err := g.pick()
-		if err != nil || l == previous {
+		var l *link
+		var err error
+		if previous == nil {
+			l, err = g.await(ctx)
+		} else {
+			l, err = g.pick()
+		}
+		if err != nil {
+			return zero, nil, err
+		}
+		if l == previous {
 			return zero, nil, unavailable
 		}
 		attempt, cancel := context.WithCancel(ctx)
@@ -222,11 +237,25 @@ func (g *group) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(g.ctx)
+	g.mu.Lock()
+	if g.signals == nil {
+		g.signals = NewSignals(0, 0)
+	}
+	g.updateLocked(false)
+	g.mu.Unlock()
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() { g.watch(ctx, int32(i)) })
 	}
-	scope.Add(func() error { cancel(); wg.Wait(); return nil })
+	scope.Add(func() error {
+		g.signals.Stop()
+		cancel()
+		wg.Wait()
+		g.mu.Lock()
+		g.finishLocked()
+		g.mu.Unlock()
+		return nil
+	})
 	return nil
 }
 func (g *group) watch(ctx context.Context, id int32) {
@@ -241,6 +270,7 @@ func (g *group) watch(ctx context.Context, id int32) {
 		g.mu.Lock()
 		current.cancel()
 		g.ready[id] = nil
+		g.syncReadyLocked()
 		g.mu.Unlock()
 		current.stop()
 		<-done
@@ -261,7 +291,7 @@ func (g *group) watch(ctx context.Context, id int32) {
 			g.platform.Report(id, gen, "stats", s.active.Load(), s.up.Load(), s.down.Load())
 		}
 		if gen > 0 && current == nil {
-			current = newLink(ctx, id, gen, &g.stats[id])
+			current = newLink(context.WithValue(ctx, bootstrapKey{}, true), id, gen, &g.stats[id])
 			done = make(chan struct{})
 			go g.run(current, done)
 		}
@@ -269,6 +299,9 @@ func (g *group) watch(ctx context.Context, id int32) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-g.signals.wake[id]:
+		case <-g.signals.stopped:
+			return
 		}
 	}
 }
@@ -303,6 +336,7 @@ func (g *group) run(l *link, done chan struct{}) {
 			if l.failed.Swap(false) {
 				g.ready[l.id] = nil
 				state = "checking"
+				g.syncReadyLocked()
 			}
 			g.mu.Unlock()
 			report("checking")
@@ -330,6 +364,7 @@ func (g *group) run(l *link, done chan struct{}) {
 				state = fmt.Sprintf("retry:%s:%d:%d", reason, failures, delay)
 				next = time.Now().Add(time.Duration(delay) * time.Second)
 			}
+			g.syncReadyLocked()
 			g.mu.Unlock()
 			report(state)
 		}

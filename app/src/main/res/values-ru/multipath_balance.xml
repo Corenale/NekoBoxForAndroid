@@ -1,0 +1,75 @@
+<resources>
+    <string name="mb_title">Балансировка нагрузки</string>
+    <string name="mb_strategy">Стратегия</string>
+    <string name="mb_inherit">Использовать глобальные настройки</string>
+    <string name="mb_floor">Минимальная доля рабочего канала</string>
+    <string name="mb_interval">Частота измерений</string>
+    <string name="mb_preset">Пресет Adaptive</string>
+    <string name="mb_energy">При нагрузке частые проверки расходуют больше трафика и заряда. При простое дополнительных проверок нет.</string>
+    <string name="mb_reset">Восстановить настройки балансировки</string>
+    <string name="mb_assigned">Назначенные веса</string>
+    <string name="mb_new">Новые сессии за 60 с</string>
+    <string name="mb_note">Веса относятся к новым сессиям и не гарантируют такое же распределение байтов.</string>
+    <string name="mb_ms">мс</string>
+    <string name="mb_mbps">Мбит/с</string>
+    <string name="mb_latency">Задержка TLS-проверки</string>
+    <string name="mb_score">Оценка качества сравнивает каналы в текущем сеансе. Наблюдаемая скорость не показывает предел канала.</string>
+    <string name="mb_rate">Наблюдаемая скорость под нагрузкой</string>
+    <string name="mb_delay">Меньшая задержка проверки</string>
+    <string name="mb_jitter">Меньше колебания задержки</string>
+    <string name="mb_reliable">Стабильность канала</string>
+    <string name="mb_load">Активные и открываемые соединения</string>
+    <string name="mb_availability">Доступность каналов</string>
+    <string name="mb_policy">Приоритет задан правилом каналов</string>
+    <string name="mb_rotation">Чередование новых соединений</string>
+    <string name="mb_manual">Применены ручные веса</string>
+    <string name="mb_tie">Каналы сопоставимы</string>
+    <string name="mb_collect">Сбор сопоставимых измерений</string>
+    <string name="mb_changed">Стратегия балансировки изменена</string>
+    <string name="mb_changed_preset">Пресет Adaptive изменён</string>
+    <string name="mb_samples">Получены первые сопоставимые измерения</string>
+    <string name="mb_adaptive">Адаптивная балансировка активна</string>
+    <string name="mb_fallback">Недостаточно данных, используется Round Robin</string>
+    <string name="mb_weight">Вес изменился</string>
+    <string name="mb_excluded">Канал исключён правилом</string>
+    <string name="mb_degraded">Работа канала ухудшилась</string>
+    <string name="mb_recovered">Канал восстановлен</string>
+    <string name="mb_invalid">Измерения сброшены</string>
+    <string-array name="mb_strategies">
+        <item>Round Robin</item>
+        <item>Адаптивная</item>
+        <item>Минимальная задержка</item>
+        <item>Меньше соединений</item>
+        <item>По весам</item>
+    </string-array>
+    <string-array name="mb_presets">
+        <item>Производительность</item>
+        <item>Баланс</item>
+        <item>Низкая задержка</item>
+    </string-array>
+    <string-array name="mb_intervals">
+        <item>Экономия · 60 с</item>
+        <item>Баланс · 30 с</item>
+        <item>Быстрый отклик · 10 с</item>
+    </string-array>
+    <string-array name="mb_help">
+        <item>По очереди использовать готовые каналы.</item>
+        <item>Менять веса по скорости, задержке, стабильности и нагрузке. При нехватке данных использовать Round Robin.</item>
+        <item>Предпочитать меньшую сглаженную задержку TLS с учётом джиттера. При близких значениях чередовать каналы.</item>
+        <item>Выбирать канал с меньшим числом активных и открываемых соединений.</item>
+        <item>Распределять новые сессии по долям. Доли байтов могут отличаться.</item>
+    </string-array>
+    <string-array name="mb_metrics">
+        <item>Задержка проверки</item>
+        <item>Джиттер</item>
+        <item>Сравнительное качество</item>
+        <item>Назначенный вес</item>
+        <item>Возраст измерения</item>
+        <item>Сглаженная задержка</item>
+        <item>Мин. / макс. (измерений)</item>
+        <item>Скорость под нагрузкой</item>
+        <item>Успешность проверок</item>
+        <item>Ошибки подряд</item>
+        <item>Достоверность сравнения</item>
+    </string-array>
+</resources>

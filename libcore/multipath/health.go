@@ -81,7 +81,7 @@ func checkHosts(ctx context.Context, hosts []string, try func(context.Context, s
 	}
 	return "resource"
 }
-func probe(ctx context.Context, l *link, host string) string {
+func probe(ctx context.Context, l *link, host string, elapsed *float64) string {
 	c, err := l.proxy.DialContext(ctx, "tcp", M.ParseSocksaddrHostPort(host, 443))
 	if err != nil {
 		// A proxy can reject a specific target during DialContext. Only a
@@ -91,8 +91,10 @@ func probe(ctx context.Context, l *link, host string) string {
 	defer c.Close()
 	deadline, _ := ctx.Deadline()
 	c.SetDeadline(deadline)
+	start := time.Now()
 	if err = tls.Client(c, &tls.Config{ServerName: host}).HandshakeContext(ctx); err != nil {
 		return classify(err, true)
 	}
+	*elapsed = time.Since(start).Seconds() * 1000
 	return ""
 }

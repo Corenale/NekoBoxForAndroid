@@ -173,6 +173,9 @@ private fun PolicyEditor(original: WifiPolicy, failure: Boolean, cancel: () -> U
                 FilterChip(r.mode == mode, { r = r.copy(mode = mode) }, { Text(stringResource(modeLabel(mode))) })
                 Spacer(Modifier.height(2.dp))
             }
+            if (r.mode == ChannelMode.AGGREGATION) {
+                BalanceEditor(r.balance, false) { r = r.copy(balance = it) }
+            }
             if (r.mode == ChannelMode.WIFI_ONLY) {
                 Text(stringResource(R.string.wp_loss))
                 FilterChip(r.blockLoss, { r = r.copy(blockLoss = !r.blockLoss) },

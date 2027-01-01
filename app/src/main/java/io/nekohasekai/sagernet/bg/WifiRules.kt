@@ -63,8 +63,15 @@ internal object WifiRules {
                 o.getString("macs").split(',').filter(String::isNotEmpty).toSet(), o.getBoolean("enabled"),
                 WifiRoute.valueOf(o.getString("route")), o.getLong("profile"),
                 ChannelMode.valueOf(o.getString("mode")), o.getBoolean("hot"), o.getBoolean("blockLoss"),
-                o.getInt("seconds").coerceIn(0, 600), o.optBoolean("trusted", false))
+                o.getInt("seconds").coerceIn(0, 600), o.optBoolean("trusted", false),
+                BalanceSettings.decode(o.optString("balance")),
+                BalanceSettings.decode(o.optString("globalBalance")) ?: BalanceSettings())
         }
+    }
+
+    @Synchronized
+    fun setGlobal(value: BalanceSettings) {
+        save(read().map { if (it.default) it.copy(global = value) else it })
     }
 
     @Synchronized
@@ -76,7 +83,9 @@ internal object WifiRules {
             array.put(JSONObject().put("id",r.id).put("name",r.name).put("ssid",r.ssid)
                 .put("macs",r.macs.joinToString(",")).put("enabled",r.enabled).put("route",r.route.name)
                 .put("profile",r.profile).put("mode",r.mode.name).put("hot",r.hot)
-                .put("blockLoss",r.blockLoss).put("seconds",r.seconds).put("trusted",r.trusted))
+                .put("blockLoss",r.blockLoss).put("seconds",r.seconds).put("trusted",r.trusted)
+                .put("balance", r.balance?.encode())
+                .put("globalBalance", if (r.default) r.global.encode() else null))
         }
         // Publish a complete snapshot across the UI and VPN processes, even
         // on versions where AtomicFile writes directly to the base file.

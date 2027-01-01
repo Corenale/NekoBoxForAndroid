@@ -31,6 +31,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private val recovery = DataStore.mpRecovery.takeIf { it in recoveryOptions } ?: 3
     val signal = Libcore.newMultiPathSignal(startup, recovery)
     private val lifecycle = MultiPathRecovery(metrics.start) { event("phase $it") }
+    private var applied: BalanceSettings? = null
+    private val history = ProbeHistory()
+    private var balanceView = org.json.JSONObject()
+    private val lastEvents = mutableMapOf<String, Long>()
+    private var previousWeight = -1
+    private var measured = false
+    private var collecting = false
     private val rulesReader = WifiRules.Reader()
     private val observer = object : android.os.FileObserver(
         SagerNet.application.noBackupFilesDir.path, android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE
@@ -50,6 +57,64 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     private fun wake() { changes.trySend(Unit) }
 
+    private fun balanceEvent(code: String, details: String = "") {
+        val now = SystemClock.elapsedRealtime()
+        if (now - (lastEvents[code] ?: -15000L) < 15000) return
+        lastEvents[code] = now
+        event("balance $code$details")
+    }
+
+    private fun configureBalance(value: BalanceSettings) {
+        if (value == applied) return
+        if (applied != null && value.strategy != applied?.strategy) balanceEvent("strategy")
+        if (applied != null && value.strategy == Strategy.ADAPTIVE && value.preset != applied?.preset) balanceEvent("preset")
+        if (value.strategy == Strategy.WEIGHTED) balanceEvent("manual")
+        signal.configureBalance(value.strategy.ordinal, value.preset.ordinal, value.wifi, value.interval, value.minimum)
+        balanceView = org.json.JSONObject()
+        applied = value
+        previousWeight = -1
+        measured = false
+        collecting = false
+    }
+
+    // Only aggregate numeric data and fixed reason codes cross the bridge.
+    private fun updateBalance() {
+        val next = org.json.JSONObject(signal.balanceSnapshot())
+        val channels = next.optJSONArray("Channels") ?: return
+        if (next.optInt("Strategy") != applied?.strategy?.ordinal || next.optInt("Preset") != applied?.preset?.ordinal) return
+        val now = SystemClock.elapsedRealtime()
+        for (i in 0..1) {
+            val c = channels.getJSONObject(i)
+            val gen = c.getLong("Generation")
+            if (gen != generation(i)) return
+            history.sample(i, gen, c.getInt("Count"), now - c.getLong("AgeMillis"), c.getDouble("Last"))
+        }
+        val wifi = channels.getJSONObject(0)
+        val mobile = channels.getJSONObject(1)
+        // Never display a positive weight for a link just revoked by Android.
+        if (!slots[0].ready || !slots[1].ready) {
+            wifi.put("Weight", if (slots[0].ready) 100 else 0)
+            mobile.put("Weight", if (slots[1].ready) 100 else 0)
+            next.put("Reason", "availability")
+        }
+        val valid = wifi.getInt("Score") >= 0
+        if (valid && !measured) {
+            balanceEvent("samples")
+            if (applied?.strategy == Strategy.ADAPTIVE) balanceEvent("adaptive")
+        }
+        val fallback = next.optString("Reason") == "collect"
+        if (fallback && !collecting) balanceEvent("fallback")
+        collecting = fallback
+        measured = valid
+        val weight = wifi.getInt("Weight")
+        if (previousWeight in 1..99 && kotlin.math.abs(weight - previousWeight) >= 5 &&
+            applied?.strategy == Strategy.ADAPTIVE && valid) {
+            balanceEvent("weight", " $previousWeight $weight " + next.optString("Reason"))
+        }
+        previousWeight = weight
+        balanceView = next
+    }
+
     private fun updateRecovery() {
         lifecycle.update(SystemClock.elapsedRealtime(), slots[0].ready, slots[1].ready, plan, signal.snapshot())
     }
@@ -63,6 +128,11 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     private fun record() {
         previous = slots.mapIndexed { index, slot ->
+            if (initGeneration[index] > 0 && slot.generation != initGeneration[index]) {
+                balanceEvent("invalid$index")
+                initGeneration[index] = 0
+                balanceView = org.json.JSONObject()
+            }
             metrics.transition(index, SystemClock.elapsedRealtime(), slot.ready, false)
             val key = "${slot.physical} generation=${slot.generation} ${slot.status} ${slot.error} failures=${slot.failures}"
             if (key != previous[index]) event((if (index == 0) "Wi-Fi " else "Cellular ") + key)
@@ -143,11 +213,19 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             lifecycle.resolved(SystemClock.elapsedRealtime())
             if (network != null) {
                 lossLatch = selected.takeIf { it.mode == ChannelMode.WIFI_ONLY }
-            } else if (rules.none { it == lossLatch }) lossLatch = null
+            } else {
+                lossLatch = rules.firstOrNull { it.enabled && it.id == lossLatch?.id && it.mode == ChannelMode.WIFI_ONLY }
+            }
             val target = (lossLatch ?: selected).forAssociation(network != null)
+            configureBalance(target.effectiveBalance(rules.firstOrNull { it.default }?.global ?: BalanceSettings()))
             if (identity != observed || rule != target) {
                 if (rule.route != target.route || rule.profile != target.profile ||
                     rule.id != target.id || (identity != observed && !target.default)) revoke()
+                if (identity != observed && !pending) {
+                    signal.invalidateWifiMetrics()
+                    balanceView = org.json.JSONObject()
+                    balanceEvent("invalid0")
+                }
                 identity = observed
                 rule = target
                 reconcile()
@@ -201,7 +279,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (next != old) {
             if (old.wifi != next.wifi) slots[0].rotate()
             if (old.mobile != next.mobile) slots[1].rotate()
-            if (!next.wifi || !next.mobile) event("policy released")
+            if (!next.wifi || !next.mobile) { event("policy released"); balanceEvent("excluded") }
             if (rule.primary >= 0) {
                 if (next.prefer != rule.primary) event("policy failover")
                 else if (old.prefer >= 0 && old.prefer != next.prefer) event("policy restored")
@@ -223,7 +301,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             while (isActive) {
                 try {
                     refreshPolicy()
-                    synchronized(this@MultiPathNetworkManager) { if (!closed) updateRecovery() }
+                    synchronized(this@MultiPathNetworkManager) { if (!closed) { updateRecovery(); runCatching { updateBalance() } } }
                 } catch (e: Exception) {
                     synchronized(this@MultiPathNetworkManager) {
                         if (!closed && !resolving) {
@@ -384,7 +462,10 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
                 event("phase init$channel")
             }
             slot.report(state, active, up, down, System.currentTimeMillis())
-            if (ready != slot.ready) wake()
+            if (ready != slot.ready) {
+                if (!slot.ready || slot.reconnects > 0) balanceEvent(if (slot.ready) "recovered$channel" else "degraded$channel")
+                wake()
+            }
             if (state != "stats") {
                 if (state == "unsupported" && channel == 0) event("policy unavailable")
                 record()
@@ -420,12 +501,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             fields[3] = metrics.bytes(2*i+1, slot.down).toString()
             fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
         }
+        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
         val policy = org.json.JSONObject().put("timing", lifecycle.values()).put("name",rule.name).put("default",rule.default)
             .put("route",rule.route.name).put("mode",rule.mode.name).put("prefer",plan.prefer)
             .put("wifi",plan.wifi).put("mobile",plan.mobile).put("main",mainName).put("custom",wifiName)
             .put("missing",route == "blocked" && !pending).put("permission",!identity.known)
-            .put("hot",rule.hot).put("pending",pending).toString()
-        if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
+            .put("hot",rule.hot).put("pending",pending)
+            .put("balance", balanceView).put("probes", history.encode()).toString()
         val points = metrics.history.asReversed().asSequence().takeWhile { epoch != metrics.epoch || it.time > after }
             .toList().asReversed()
             .joinToString("|") { it.encode() }

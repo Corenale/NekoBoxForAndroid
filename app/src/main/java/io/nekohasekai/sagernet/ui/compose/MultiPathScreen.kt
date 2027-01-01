@@ -37,6 +37,7 @@ import io.nekohasekai.sagernet.bg.*
 import io.nekohasekai.sagernet.database.DataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -148,14 +149,14 @@ private class Units(val speeds: List<String>, val sizes: List<String>) {
 }
 
 @Composable
-private fun palette(): List<Color> {
+internal fun palette(): List<Color> {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     return listOf(if (dark) Color(0xff65d5ff) else Color(0xff0076ae),
         if (dark) Color(0xff67df99) else Color(0xff14743e), MaterialTheme.colorScheme.onSurface)
 }
 
 @Composable
-private fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
@@ -248,7 +249,9 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
                 }
             }
         }
+        item { feed.data?.let { BalancePanel(it.policy) } }
         items(listOf(1,0)) { dir -> feed.data?.let { Plot(it, dir, period, mask, units) } }
+        item { feed.data?.let { LatencyPlot(it.policy.optString("probes"), it.now, period) } }
         items(2) { i -> feed.data?.let { LinkCard(it, i, units) } }
         item { feed.data?.let { Distribution(it, units) } }
         item { feed.data?.let { Session(it, units) { feed.action = 1 } } }
@@ -429,10 +432,10 @@ private fun Events(feed: Feed) {
     val rows = remember(log, filter, Locale.getDefault()) {
         log.filter { line ->
             when (filter) {
-                1 -> "Wi-Fi" in line
-                2 -> "Cellular" in line
+                1 -> "Wi-Fi" in line || "balance " in line && line.endsWith("0")
+                2 -> "Cellular" in line || "balance " in line && line.endsWith("1")
                 3 -> listOf(" retry ", " unsupported ", " denied ", "No available", "_timeout", "phase unavailable", "phase limit").any(line::contains)
-                4 -> listOf("unvalidated", "suspended", "missing", " fallback ").any(line::contains)
+                4 -> listOf("unvalidated", "suspended", "missing", " fallback ", "balance fallback", "balance degraded").any(line::contains)
                 else -> true
             }
         }.map { line ->
@@ -440,6 +443,7 @@ private fun Events(feed: Feed) {
             val label = when (tokens.getOrNull(1)) {
                 "Wi-Fi" -> R.string.mp_wifi
                 "Cellular" -> R.string.mp_mobile
+                "balance" -> balanceLabel(tokens[2])
                 "phase" -> phaseLabel(tokens.last())
                 "policy" -> when (tokens.last()) {
                     "authorized" -> R.string.wp_authorized
@@ -459,7 +463,14 @@ private fun Events(feed: Feed) {
             buildString {
                 append(clock(tokens.first().toLong()))
                 append(" · ").append(context.getString(label))
-                if (tokens.size >= 6) {
+                if (tokens[1] == "balance") {
+                    if (tokens[2].endsWith("0")) append(" · Wi-Fi")
+                    if (tokens[2].endsWith("1")) append(" · ").append(context.getString(R.string.mp_mobile))
+                    if (tokens[2] == "weight" && tokens.size == 6) {
+                        append(" · Wi-Fi ").append(tokens[3]).append("% → ").append(tokens[4]).append("% · ")
+                        append(context.getString(reasonLabel(tokens[5])))
+                    }
+                } else if (tokens.size >= 6) {
                     append(" · ").append(context.getString(mpLabel(tokens[2])))
                     append(" · ").append(context.getString(R.string.mp_generation, tokens[3].substringAfter('=')))
                     append(" · ").append(context.getString(mpLabel(tokens[4])))
@@ -523,6 +534,18 @@ private fun TimeoutChoices(label: Int, options: List<Int>, value: Int, select: (
 
 @Composable
 private fun Options(done: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var saved by rememberSaveable { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (saved == null) {
+            saved = withContext(Dispatchers.IO) {
+                runCatching { WifiRules.read().single { it.default }.global.encode() }.getOrNull()
+            }
+            failed = saved == null
+        }
+    }
     var startup by rememberSaveable { mutableIntStateOf(DataStore.mpStartup) }
     var recovery by rememberSaveable { mutableIntStateOf(DataStore.mpRecovery) }
     var hosts by rememberSaveable { mutableStateOf(DataStore.mpProbeHosts) }
@@ -530,6 +553,12 @@ private fun Options(done: () -> Unit) {
         values.size in 2..3 && values.all { it.length <= 253 && Regex("""[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+""").matches(it) }
     }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item {
+            val settings = saved?.let { BalanceSettings.decode(it) }
+            if (settings != null) BalanceEditor(settings, true) { saved = it?.encode() }
+            else if (!failed) CircularProgressIndicator()
+            if (failed) Text(stringResource(R.string.wp_error))
+        }
         item { Text(stringResource(R.string.mp_hosts)) }
         item { OutlinedTextField(hosts, { hosts = it }, Modifier.fillMaxWidth(), isError = !valid) }
         item { Text(stringResource(R.string.mr_options), style = MaterialTheme.typography.titleLarge) }
@@ -537,7 +566,23 @@ private fun Options(done: () -> Unit) {
         item { TimeoutChoices(R.string.mr_recover, recoveryOptions, recovery) { recovery = it } }
         item { Text(stringResource(R.string.mr_hint)) }
         item { Text(stringResource(R.string.mp_restart)) }
-        item { Button(onClick = { DataStore.mpProbeHosts = hosts.trim(); DataStore.mpStartup = startup; DataStore.mpRecovery = recovery; done() }, enabled = valid) { Text(stringResource(R.string.mp_save)) } }
+        item {
+            Button(onClick = {
+                saving = true
+                scope.launch {
+                    failed = withContext(Dispatchers.IO) {
+                        runCatching {
+                            saved?.let { WifiRules.setGlobal(requireNotNull(BalanceSettings.decode(it))) }
+                            if (DataStore.mpProbeHosts != hosts.trim()) DataStore.mpProbeHosts = hosts.trim()
+                            if (DataStore.mpStartup != startup) DataStore.mpStartup = startup
+                            if (DataStore.mpRecovery != recovery) DataStore.mpRecovery = recovery
+                        }.isFailure
+                    }
+                    saving = false
+                    if (!failed) done()
+                }
+            }, enabled = valid && !saving && saved != null) { Text(stringResource(R.string.mp_save)) }
+        }
     }
 }
 

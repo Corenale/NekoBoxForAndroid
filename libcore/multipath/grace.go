@@ -16,6 +16,9 @@ var queueFull = errors.New("multipath pending request limit reached")
 // Signals belongs to one VPN session. Android can call Notify/Stop/Snapshot
 // while holding its manager lock: none acquire group.mu or call the platform.
 type Signals struct {
+	association                     atomic.Uint64
+	config                          atomic.Pointer[settingsBalance]
+	view                            atomic.Pointer[balanceView]
 	wake                            [2]chan struct{}
 	stopped                         chan struct{}
 	once                            sync.Once
@@ -125,13 +128,14 @@ func (g *group) usable(l *link) bool {
 	return l != nil && !l.failed.Load() && l.ctx.Err() == nil && g.platform.Generation(l.id) == l.generation
 }
 
-func (g *group) await(ctx context.Context) (*link, error) {
+func (g *group) await(ctx context.Context) (*link, error) { return g.waitSelect(ctx, false) }
+func (g *group) waitSelect(ctx context.Context, reserve bool) (*link, error) {
 	if ctx.Value(bootstrapKey{}) != nil {
 		return nil, unavailable
 	}
 	s := g.signals
 	if s == nil {
-		return g.pick()
+		return g.selectLink(reserve)
 	}
 	g.mu.Lock()
 	if ctx.Err() != nil {
@@ -144,7 +148,7 @@ func (g *group) await(ctx context.Context) (*link, error) {
 		return nil, context.Canceled
 	default:
 	}
-	if l, e := g.pickLocked(); e == nil {
+	if l, e := g.pickLocked(reserve); e == nil {
 		g.updateLocked(true)
 		g.mu.Unlock()
 		return l, nil
@@ -187,7 +191,7 @@ func (g *group) await(ctx context.Context) (*link, error) {
 	if w.changed == nil {
 		return nil, unavailable
 	}
-	l, err := g.pickLocked()
+	l, err := g.pickLocked(reserve)
 	if err == nil {
 		s.resumed.Add(1)
 	}

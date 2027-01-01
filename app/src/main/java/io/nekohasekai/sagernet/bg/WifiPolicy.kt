@@ -25,6 +25,8 @@ internal data class WifiPolicy(
     val blockLoss: Boolean = false,
     val seconds: Int = 10,
     val trusted: Boolean = false,
+    val balance: BalanceSettings? = null,
+    val global: BalanceSettings = BalanceSettings(),
 ) {
     val default get() = id == "default"
     val primary get() = when (mode) {
@@ -59,9 +61,13 @@ internal class ChannelPolicy {
 
     fun decide(rule: WifiPolicy, wifi: Boolean, mobile: Boolean, now: Long): Plan {
         if (rule != last) {
+            // Changing distribution settings must not restart failback.
+            val previous = last
+            if (previous == null || previous.copy(balance = rule.balance, global = rule.global) != rule) {
+                recoveredAt = -1
+                failedOver = false
+            }
             last = rule
-            recoveredAt = -1
-            failedOver = false
         }
         when (rule.mode) {
             ChannelMode.AGGREGATION -> return Plan(true, true)

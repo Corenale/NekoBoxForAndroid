@@ -1,0 +1,75 @@
+<resources>
+    <string name="mb_title">Load balancing</string>
+    <string name="mb_strategy">Strategy</string>
+    <string name="mb_inherit">Use global settings</string>
+    <string name="mb_floor">Minimum healthy channel share</string>
+    <string name="mb_interval">Measurement frequency</string>
+    <string name="mb_preset">Adaptive preset</string>
+    <string name="mb_energy">Shorter intervals use more battery and data under load. No extra probes when idle.</string>
+    <string name="mb_reset">Restore balancing defaults</string>
+    <string name="mb_assigned">Assigned weights</string>
+    <string name="mb_new">New sessions in the last 60 s</string>
+    <string name="mb_note">Weights guide new sessions. They do not guarantee byte shares.</string>
+    <string name="mb_ms">ms</string>
+    <string name="mb_mbps">Mbps</string>
+    <string name="mb_latency">TLS probe latency</string>
+    <string name="mb_score">Quality compares these channels within this session. Observed throughput is not a speed limit.</string>
+    <string name="mb_rate">Observed throughput under load</string>
+    <string name="mb_delay">Lower probe latency</string>
+    <string name="mb_jitter">Lower jitter</string>
+    <string name="mb_reliable">Channel stability</string>
+    <string name="mb_load">Active and opening connections</string>
+    <string name="mb_availability">Channel availability</string>
+    <string name="mb_policy">Channel policy takes priority</string>
+    <string name="mb_rotation">Alternating new connections</string>
+    <string name="mb_manual">Manual weights applied</string>
+    <string name="mb_tie">Comparable channels</string>
+    <string name="mb_collect">Collecting comparable measurements</string>
+    <string name="mb_changed">Balancing strategy changed</string>
+    <string name="mb_changed_preset">Adaptive preset changed</string>
+    <string name="mb_samples">Initial measurements collected</string>
+    <string name="mb_adaptive">Adaptive balancing activated</string>
+    <string name="mb_fallback">Insufficient data, using Round Robin</string>
+    <string name="mb_weight">Weight changed</string>
+    <string name="mb_excluded">Channel excluded by policy</string>
+    <string name="mb_degraded">Channel degraded</string>
+    <string name="mb_recovered">Channel recovered</string>
+    <string name="mb_invalid">Measurements invalidated</string>
+    <string-array name="mb_strategies">
+        <item>Round Robin</item>
+        <item>Adaptive</item>
+        <item>Lowest latency</item>
+        <item>Least connections</item>
+        <item>Weighted</item>
+    </string-array>
+    <string-array name="mb_presets">
+        <item>Performance</item>
+        <item>Balanced</item>
+        <item>Low latency</item>
+    </string-array>
+    <string-array name="mb_intervals">
+        <item>Battery saver · 60 s</item>
+        <item>Balanced · 30 s</item>
+        <item>Responsive · 10 s</item>
+    </string-array>
+    <string-array name="mb_help">
+        <item>Alternate between ready channels.</item>
+        <item>Adjust weights using comparable latency, throughput, reliability and load. Use Round Robin while collecting data.</item>
+        <item>Prefer lower smoothed TLS latency plus jitter. Alternate when close.</item>
+        <item>Prefer the channel with fewer active and opening sessions.</item>
+        <item>Smoothly distribute new sessions by percentage. Traffic volume can differ.</item>
+    </string-array>
+    <string-array name="mb_metrics">
+        <item>Probe latency</item>
+        <item>Jitter</item>
+        <item>Relative quality</item>
+        <item>Assigned weight</item>
+        <item>Measurement age</item>
+        <item>Smoothed latency</item>
+        <item>Min / max (samples)</item>
+        <item>Observed under load</item>
+        <item>Health probe success</item>
+        <item>Consecutive failures</item>
+        <item>Comparison confidence</item>
+    </string-array>
+</resources>

@@ -67,7 +67,7 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 	if d.IsFqdn() {
 		result, err := t.platform.ResolveEndpoint(d.Fqdn, l.id, l.generation)
 		if err != nil {
-			if !t.userDestination {
+			if !t.userDestination && ctx.Value(sampleKey{}) == nil {
 				l.failEndpoint()
 			}
 			return nil, fmt.Errorf("%w: %w", errDNS, err)
@@ -94,7 +94,7 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 	}
 	// Stop assigning new flows until an end-to-end probe succeeds.
 	if ctx.Err() == nil {
-		if !t.userDestination {
+		if !t.userDestination && ctx.Value(sampleKey{}) == nil {
 			l.failEndpoint()
 		}
 	}

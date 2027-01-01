@@ -42,3 +42,8 @@ func NewMultiPathBox(config string, local LocalDNSTransport, assets, cache, sele
 	ctx := context.WithValue(context.Background(), multiPathKey{}, multiPathConfig{sessionPlatform{platform, signal}, selected})
 	return newSingBoxInstanceWithRoutingPathsContext(ctx, config, local, false, true, assets, cache)
 }
+
+func (s *MultiPathSignal) ConfigureBalance(strategy, preset, wifi, interval, minimum int32) {
+	s.inner.ConfigureBalance(strategy, preset, wifi, interval, minimum)
+}
+func (s *MultiPathSignal) BalanceSnapshot() string { return s.inner.BalanceSnapshot() }

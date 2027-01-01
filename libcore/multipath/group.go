@@ -31,6 +31,7 @@ var unavailable = errors.New("no validated VPN channel")
 
 type counters struct{ active, up, down atomic.Int64 }
 type link struct {
+	opening    int64 // group.mu
 	ctx        context.Context
 	cancel     context.CancelFunc
 	id         int32
@@ -149,6 +150,8 @@ func (c *packets) WriteTo(p []byte, a net.Addr) (int, error) {
 }
 
 type group struct {
+	balance scheduler
+	windows [2]rateWindow
 	outbound.Adapter
 	ctx      context.Context
 	platform Platform
@@ -162,12 +165,13 @@ type group struct {
 	started  bool
 }
 
-func (g *group) pick() (*link, error) {
+func (g *group) pick() (*link, error) { return g.selectLink(false) }
+func (g *group) selectLink(reserve bool) (*link, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.pickLocked()
+	return g.pickLocked(reserve)
 }
-func (g *group) pickLocked() (*link, error) {
+func (g *group) pickLocked(reserve bool) (*link, error) {
 	if g.signals != nil {
 		select {
 		case <-g.signals.stopped:
@@ -176,14 +180,30 @@ func (g *group) pickLocked() (*link, error) {
 		}
 	}
 	start := g.next
-	if preferred := g.platform.Preferred(); preferred == 0 || preferred == 1 {
-		start = int(preferred)
+	pref := g.platform.Preferred()
+	if pref == 0 || pref == 1 {
+		start = int(pref)
+	} else if g.balance.cfg.Strategy != roundRobin {
+		a, c := g.usable(g.ready[0]), g.usable(g.ready[1])
+		if !a && !c {
+			return nil, unavailable
+		}
+		if !a {
+			start = 1
+		} else if !c {
+			start = 0
+		} else {
+			start = g.balance.choose(start, g.loads())
+		}
 	}
 	for offset := 0; offset < 2; offset++ {
 		i := (start + offset) % 2
 		l := g.ready[i]
 		if g.usable(l) {
 			g.next = 1 - i
+			if reserve {
+				l.opening++
+			}
 			return l, nil
 		}
 	}
@@ -198,14 +218,24 @@ func openSession[T io.Closer](g *group, ctx context.Context, dial func(context.C
 		var l *link
 		var err error
 		if previous == nil {
-			l, err = g.await(ctx)
+			l, err = g.waitSelect(ctx, true)
 		} else {
-			l, err = g.pick()
+			l, err = g.selectLink(true)
 		}
 		if err != nil {
 			return zero, nil, err
 		}
-		if l == previous {
+		if l == previous || ctx.Err() != nil || !g.usable(l) {
+			g.mu.Lock()
+			l.opening--
+			g.mu.Unlock()
+			if ctx.Err() != nil {
+				return zero, nil, ctx.Err()
+			}
+			if previous == nil {
+				previous = l
+				continue
+			}
 			return zero, nil, unavailable
 		}
 		attempt, cancel := context.WithCancel(ctx)
@@ -218,7 +248,12 @@ func openSession[T io.Closer](g *group, ctx context.Context, dial func(context.C
 			owner, err = l.track(c, true)
 		}
 		g.mu.Lock()
+		l.opening--
 		stale := g.ready[l.id] != l || l.failed.Load() || l.ctx.Err() != nil || g.platform.Generation(l.id) != l.generation
+		if !stale && ctx.Err() == nil && err == nil {
+			w := &g.windows[l.id]
+			w.counts[w.index%60]++
+		}
 		g.mu.Unlock()
 		if !stale && ctx.Err() == nil {
 			return c, owner, err
@@ -286,6 +321,8 @@ func (g *group) watch(ctx context.Context, id int32) {
 		g.mu.Lock()
 		current.cancel()
 		g.ready[id] = nil
+		g.balance.update(time.Now(), [2]bool{g.ready[0] != nil, g.ready[1] != nil}, g.loads())
+		g.balance.reset(id, 0)
 		g.syncReadyLocked()
 		g.mu.Unlock()
 		current.stop()
@@ -307,9 +344,19 @@ func (g *group) watch(ctx context.Context, id int32) {
 			g.platform.Report(id, gen, "stats", s.active.Load(), s.up.Load(), s.down.Load())
 		}
 		if gen > 0 && current == nil {
+			g.mu.Lock()
+			g.balance.reset(id, gen)
+			w := &g.windows[id]
+			w.down = g.stats[id].down.Load()
+			w.up = g.stats[id].up.Load()
+			w.last = time.Now()
+			g.mu.Unlock()
 			current = newLink(context.WithValue(ctx, bootstrapKey{}, true), id, gen, &g.stats[id])
 			done = make(chan struct{})
 			go g.run(current, done)
+		}
+		if id == 0 {
+			g.refreshBalance(time.Now())
 		}
 		select {
 		case <-ctx.Done():
@@ -344,7 +391,7 @@ func (g *group) run(l *link, done chan struct{}) {
 	defer tick.Stop()
 	hosts := probeHosts(g.platform.ProbeHosts())
 	failures := 0
-	var next time.Time
+	var next, measured time.Time
 	state := "checking"
 	for l.ctx.Err() == nil {
 		if time.Now().After(next) || (g.isReady(l) && l.failed.Load()) {
@@ -361,7 +408,12 @@ func (g *group) run(l *link, done chan struct{}) {
 			} else {
 				report("checking")
 			}
-			reason := checkHosts(l.ctx, hosts, func(ctx context.Context, host string) string { return probe(ctx, l, host) }, func(reason string) { report("fallback:" + reason) })
+			var target string
+			var ms float64
+			reason := checkHosts(l.ctx, hosts, func(ctx context.Context, host string) string {
+				target = host
+				return probe(ctx, l, host, &ms)
+			}, func(reason string) { report("fallback:" + reason) })
 			if l.failed.Load() && reason == "" {
 				reason = "server"
 			}
@@ -373,6 +425,8 @@ func (g *group) run(l *link, done chan struct{}) {
 				g.mu.Unlock()
 				return
 			}
+			measured = time.Now()
+			g.balance.q[l.id].record(measured, target, ms, reason == "")
 			if reason == "" {
 				failures = 0
 				g.ready[l.id] = l
@@ -388,6 +442,17 @@ func (g *group) run(l *link, done chan struct{}) {
 			g.syncReadyLocked()
 			g.mu.Unlock()
 			report(state)
+		} else if g.extraDue(l, measured, next) {
+			ctx, cancel := context.WithTimeout(context.WithValue(l.ctx, sampleKey{}, true), 5*time.Second)
+			var ms float64
+			result := probe(ctx, l, hosts[0], &ms)
+			cancel()
+			measured = time.Now()
+			g.mu.Lock()
+			if g.ready[l.id] == l && g.usable(l) && result == "" {
+				g.balance.q[l.id].measure(measured, hosts[0], ms)
+			}
+			g.mu.Unlock()
 		}
 		select {
 		case <-l.ctx.Done():

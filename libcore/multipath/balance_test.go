@@ -2,14 +2,17 @@ package multipath
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 func TestSmoothDistribution(t *testing.T) {
@@ -150,17 +153,19 @@ func TestLatencyFreshnessAndGeneration(t *testing.T) {
 	if b.share([2]int64{}) != 100 {
 		t.Fatal("expected wifi")
 	}
+	b.q[1].measured = now.Add(30 * time.Second)
 	b.q[1].Mean = 41
 	b.update(now.Add(30*time.Second), online, [2]int64{})
 	if b.share([2]int64{}) != 50 {
 		t.Fatal("tie")
 	}
+	b.q[0].measured = now.Add(40 * time.Second)
 	b.q[0].Jitter = 60
 	b.update(now.Add(40*time.Second), online, [2]int64{})
 	if b.share([2]int64{}) != 0 {
 		t.Fatal("high jitter")
 	}
-	b.update(now.Add(150*time.Second), online, [2]int64{})
+	b.update(now.Add(170*time.Second), online, [2]int64{})
 	if b.valid || b.fast != 0 {
 		t.Fatal("stale")
 	}
@@ -245,4 +250,143 @@ func BenchmarkRecalculate(b *testing.B) {
 		s.last = time.Time{}
 		s.update(now, online, [2]int64{})
 	}
+}
+
+func TestSnapshotIdentityAndLiveSwitch(t *testing.T) {
+	g, p := fixture(t)
+	s := NewSignals(0, 0)
+	g.signals = s
+	now := time.Now()
+	for i := range 2 {
+		g.balance.reset(int32(i), 1)
+		for range 2 {
+			g.balance.q[i].record(now, "private.example", 30, true)
+		}
+	}
+	s.ConfigureBalance(weighted, 1, 99, 30, 10)
+	d := M.ParseSocksaddr("192.0.2.1:443")
+	c, e := g.DialContext(t.Context(), "tcp", d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	s.ConfigureBalance(weighted, 1, 1, 30, 10)
+	if l, e := g.pick(); e != nil || l.id != 1 {
+		t.Fatal("weight update")
+	}
+	if _, e = c.Write([]byte("test")); e != nil || g.stats[0].up.Load() != 4 {
+		t.Fatal("existing session moved")
+	}
+	g.refreshBalance(now)
+	raw := s.BalanceSnapshot()
+	if strings.Contains(raw, "private") || !json.Valid([]byte(raw)) || !strings.Contains(raw, `"Generation":1`) {
+		t.Fatal(raw)
+	}
+	s.InvalidateWifiMetrics()
+	g.refreshBalance(now)
+	v := s.view.Load()
+	if v.Channels[0].Count != 0 || v.Channels[1].Count != 2 || v.Channels[0].New != 1 {
+		t.Fatal(v)
+	}
+	p.generation[0].Store(0)
+	p.generation[1].Store(0)
+	g.refreshBalance(now)
+	v = s.view.Load()
+	if v.Channels[0].Weight+v.Channels[1].Weight != 0 {
+		t.Fatal(v)
+	}
+}
+func TestFreshnessAndProbeBudget(t *testing.T) {
+	g, p := fixture(t)
+	now := time.Now()
+	b := &g.balance
+	b.traffic = now
+	due := func() bool { return g.extraDue(g.ready[0], now.Add(-15*time.Second), now.Add(time.Minute)) }
+	for i := range 5 {
+		b.configure(settingsBalance{i, 1, 50, 10, 10})
+		if due() != (i == adaptive || i == latency) {
+			t.Fatal(i)
+		}
+	}
+	b.configure(settingsBalance{adaptive, 1, 50, 10, 10})
+	p.generation[1].Store(0)
+	if due() {
+		t.Fatal("disabled reserve")
+	}
+	p.generation[1].Store(1)
+	b.traffic = now.Add(-time.Minute)
+	if due() {
+		t.Fatal("idle")
+	}
+	for i := range 2 {
+		for range 2 {
+			b.q[i].record(now, []string{"one", "two"}[i], 20, true)
+		}
+	}
+	b.update(now, online, [2]int64{})
+	if b.valid || b.share([2]int64{}) != 50 {
+		t.Fatal("mixed targets")
+	}
+	for range 3 {
+		b.q[0].observe(now, 30, 0, 5)
+		b.q[1].observe(now, 80, 0, 5)
+	}
+	b.update(now.Add(time.Second), online, [2]int64{})
+	if b.valid {
+		t.Fatal("premature recomputation")
+	}
+	b.update(now.Add(5*time.Second), online, [2]int64{})
+	if !b.valid || b.weight >= 50 {
+		t.Fatal("missing throughput")
+	}
+	b.update(now.Add(35*time.Second), online, [2]int64{})
+	if b.valid || b.weight != 50 {
+		t.Fatal("stale throughput")
+	}
+}
+func TestHealthyFloor(t *testing.T) {
+	now := time.Now()
+	for preset := range 3 {
+		b := synthetic(preset, now, [3]float64{1, 3000, 500}, [3]float64{500, 1, 0})
+		for i := range 12 {
+			now = now.Add(5 * time.Second)
+			b.q[0].record(now, "same", 3000, true)
+			b.q[1].record(now, "same", 1, true)
+			b.update(now, online, [2]int64{100, 0})
+			if b.weight < 10 || b.weight > 90 || b.score < 0 || b.score > 100 {
+				t.Fatal(i, b.weight)
+			}
+		}
+		n := 0
+		for i := range 1000 {
+			if b.choose(i%2, [2]int64{}) == 0 {
+				n++
+			}
+		}
+		if n < 100 || n > 900 {
+			t.Fatal(n)
+		}
+	}
+}
+
+func TestStopDuringScoring(t *testing.T) {
+	g, _ := fixture(t)
+	g.signals = NewSignals(0, 0)
+	g.signals.ConfigureBalance(adaptive, 1, 50, 30, 10)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Go(func() {
+		close(start)
+		for range 200 {
+			g.refreshBalance(time.Now())
+		}
+	})
+	<-start
+	g.signals.Stop()
+	for range 200 {
+		if _, err := g.pick(); err != context.Canceled {
+			t.Fatal("admitted after stop")
+		}
+	}
+	wg.Wait()
 }

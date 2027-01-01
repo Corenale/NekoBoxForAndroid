@@ -432,10 +432,10 @@ private fun Events(feed: Feed) {
     val rows = remember(log, filter, Locale.getDefault()) {
         log.filter { line ->
             when (filter) {
-                1 -> "Wi-Fi" in line
-                2 -> "Cellular" in line
+                1 -> "Wi-Fi" in line || "balance " in line && line.endsWith("0")
+                2 -> "Cellular" in line || "balance " in line && line.endsWith("1")
                 3 -> listOf(" retry ", " unsupported ", " denied ", "No available", "_timeout", "phase unavailable", "phase limit").any(line::contains)
-                4 -> listOf("unvalidated", "suspended", "missing", " fallback ").any(line::contains)
+                4 -> listOf("unvalidated", "suspended", "missing", " fallback ", "balance fallback", "balance degraded").any(line::contains)
                 else -> true
             }
         }.map { line ->
@@ -573,9 +573,9 @@ private fun Options(done: () -> Unit) {
                     failed = withContext(Dispatchers.IO) {
                         runCatching {
                             saved?.let { WifiRules.setGlobal(requireNotNull(BalanceSettings.decode(it))) }
-                            DataStore.mpProbeHosts = hosts.trim()
-                            DataStore.mpStartup = startup
-                            DataStore.mpRecovery = recovery
+                            if (DataStore.mpProbeHosts != hosts.trim()) DataStore.mpProbeHosts = hosts.trim()
+                            if (DataStore.mpStartup != startup) DataStore.mpStartup = startup
+                            if (DataStore.mpRecovery != recovery) DataStore.mpRecovery = recovery
                         }.isFailure
                     }
                     saving = false

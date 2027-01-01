@@ -141,7 +141,7 @@ internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disab
     if (!expanded) return
     Text(labels[5] + " · " + time("Mean"))
     Text(labels[6] + " · " + time("Min") + " / " + time("Max") + " ($n)")
-    val rates = if (q.getInt("Samples") < 3) none else "↓ " + number("Down") + "  ↑ " + number("Up") + " " + stringResource(R.string.mb_mbps)
+    val rates = if (q.getInt("Samples") < 3 || q.getInt("RateAge") > 30) none else "↓ " + number("Down") + "  ↑ " + number("Up") + " " + stringResource(R.string.mb_mbps)
     Text(labels[7] + " · " + rates)
     val good = q.getLong("Success")
     val total = good + q.getLong("Failure")

@@ -16,6 +16,7 @@ var queueFull = errors.New("multipath pending request limit reached")
 // Signals belongs to one VPN session. Android can call Notify/Stop/Snapshot
 // while holding its manager lock: none acquire group.mu or call the platform.
 type Signals struct {
+	association                     atomic.Uint64
 	config                          atomic.Pointer[settingsBalance]
 	view                            atomic.Pointer[balanceView]
 	wake                            [2]chan struct{}

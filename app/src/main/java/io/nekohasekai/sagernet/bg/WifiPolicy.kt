@@ -60,10 +60,14 @@ internal class ChannelPolicy {
     private var failedOver = false
 
     fun decide(rule: WifiPolicy, wifi: Boolean, mobile: Boolean, now: Long): Plan {
-        if (rule != last && rule.copy(balance = last?.balance, global = last?.global ?: rule.global) != last) {
+        if (rule != last) {
+            // Changing distribution settings must not restart failback.
+            val previous = last
+            if (previous == null || previous.copy(balance = rule.balance, global = rule.global) != rule) {
+                recoveredAt = -1
+                failedOver = false
+            }
             last = rule
-            recoveredAt = -1
-            failedOver = false
         }
         when (rule.mode) {
             ChannelMode.AGGREGATION -> return Plan(true, true)

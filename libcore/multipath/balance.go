@@ -26,6 +26,29 @@ func (s *Signals) ConfigureBalance(strategy, preset, wifi, interval, minimum int
 	s.Notify()
 }
 
+func (s *Signals) InvalidateWifiMetrics() {
+	s.association.Add(1)
+	s.Notify()
+}
+
+// SSID/BSSID can change without a new Android handle. Discard scores without
+// tearing down an otherwise permitted VPN transport or resetting its totals.
+func (g *group) syncBalanceLocked() {
+	if g.signals == nil {
+		return
+	}
+	b := &g.balance
+	if epoch := g.signals.association.Load(); epoch != b.association {
+		b.association = epoch
+		b.reset(0, b.q[0].Generation)
+		g.windows[0].last = time.Time{}
+	}
+	if c := g.signals.config.Load(); c != nil && b.applied != c {
+		b.applied = c
+		b.configure(*c)
+	}
+}
+
 type sampleKey struct{}
 type quality struct {
 	Generation                      int64
@@ -86,7 +109,7 @@ func (q *quality) observe(now time.Time, down, up float64, active int64) {
 	if active < 2 || down+up < 1 {
 		return
 	}
-	if now.Sub(q.loaded) > 60*time.Second {
+	if now.Sub(q.loaded) > 5*time.Second {
 		q.Samples = 0
 	}
 	if q.Samples == 0 {
@@ -107,7 +130,16 @@ func (q quality) reliability(now time.Time) float64 {
 	return r
 }
 
+type evidence struct {
+	loads            [2]int64
+	measured, loaded [2]time.Time
+	failure          [2]int
+	expired          [2]bool
+}
 type scheduler struct {
+	applied              *settingsBalance
+	prior                evidence
+	association          uint64
 	cfg                  settingsBalance
 	q                    [2]quality
 	weight, credit, fast int
@@ -155,7 +187,7 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 	a, c := b.q[0], b.q[1]
 	age := max(now.Sub(a.measured), now.Sub(c.measured)).Seconds()
 	probes := min(a.Count, c.Count) >= 2 && a.host == c.host && age < 120
-	rates := min(a.Samples, c.Samples) >= 3 && max(now.Sub(a.loaded), now.Sub(c.loaded)) <= 30*time.Second
+	rates := min(a.Samples, c.Samples) >= 3 && math.Abs(a.loaded.Sub(c.loaded).Seconds()) <= 3 && max(now.Sub(a.loaded), now.Sub(c.loaded)) <= 30*time.Second
 	b.fast = 0
 	b.confidence = 0
 	if !probes && !rates {
@@ -198,6 +230,9 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 }
 func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	if !available[0] || !available[1] {
+		if !available[0] && !available[1] {
+			b.returning = 0
+		}
 		if b.both && available[0] != available[1] {
 			b.returning = 1
 			if available[0] {
@@ -214,14 +249,32 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	if !b.last.IsZero() && now.Sub(b.last) < 5*time.Second {
 		return
 	}
+	// Avoid repeatedly rescoring an idle pair. Age remains an input during
+	// recovery, freshness decay and the transition to stale observations.
+	current := evidence{loads: load}
+	evolving := false
+	for i, q := range b.q {
+		current.measured[i] = q.measured
+		current.loaded[i] = q.loaded
+		current.failure[i] = q.Failure
+		current.expired[i] = now.Sub(q.loaded) > 30*time.Second
+		age := now.Sub(q.measured)
+		if now.Sub(q.recovered) < 60*time.Second || age >= 90*time.Second && (age <= 120*time.Second || b.last.Sub(q.measured) <= 120*time.Second) {
+			evolving = true
+		}
+	}
+	unchanged := !b.last.IsZero() && b.prior == current && !evolving
+	b.prior = current
 	b.last = now
-	previous := b.fast
-	b.score, b.valid = b.compare(now, load)
-	a, c := b.q[0], b.q[1]
-	if b.fast == 0 && previous != 0 && min(a.Count, c.Count) >= 2 && a.host == c.host && max(now.Sub(a.measured), now.Sub(c.measured)) <= 120*time.Second {
-		x, y := a.Mean+a.Jitter, c.Mean+c.Jitter
-		if float64(previous)*(y-x) > max(2., .05*min(x, y)) {
-			b.fast = previous
+	if !unchanged {
+		previous := b.fast
+		b.score, b.valid = b.compare(now, load)
+		a, c := b.q[0], b.q[1]
+		if b.fast == 0 && previous != 0 && min(a.Count, c.Count) >= 2 && a.host == c.host && max(now.Sub(a.measured), now.Sub(c.measured)) <= 120*time.Second {
+			x, y := a.Mean+a.Jitter, c.Mean+c.Jitter
+			if float64(previous)*(y-x) > max(2., .05*min(x, y)) {
+				b.fast = previous
+			}
 		}
 	}
 	if !b.valid {
@@ -296,9 +349,12 @@ func (b *scheduler) choose(next int, load [2]int64) int {
 type channelView struct {
 	quality
 	Age, Weight, Score, Confidence int
+	AgeMillis                      int64
+	RateAge                        int
 	New                            int64
 }
 type balanceView struct {
+	association      uint64
 	Channels         [2]channelView
 	Reason           string
 	Strategy, Preset int
@@ -306,10 +362,18 @@ type balanceView struct {
 
 func (s *Signals) BalanceSnapshot() string {
 	v := s.view.Load()
-	if v == nil {
+	if v == nil || v.association != s.association.Load() {
 		return "{}"
 	}
-	data, _ := json.Marshal(v)
+	copy := *v
+	for i := range copy.Channels {
+		c := &copy.Channels[i]
+		if c.Count > 0 {
+			c.AgeMillis = time.Since(c.measured).Milliseconds()
+			c.Age = int(c.AgeMillis / 1000)
+		}
+	}
+	data, _ := json.Marshal(copy)
 	return string(data)
 }
 
@@ -334,10 +398,8 @@ func (g *group) refreshBalance(now time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	b := &g.balance
-	if c := g.signals.config.Load(); c != nil {
-		b.configure(*c)
-	}
-	v := &balanceView{Strategy: b.cfg.Strategy, Preset: b.cfg.Preset}
+	g.syncBalanceLocked()
+	v := &balanceView{association: b.association, Strategy: b.cfg.Strategy, Preset: b.cfg.Preset}
 	var live [2]bool
 	load := g.loads()
 	for i := range 2 {
@@ -398,10 +460,12 @@ func (g *group) refreshBalance(now time.Time) {
 	for i := range 2 {
 		c := &v.Channels[i]
 		c.quality = b.q[i]
+		c.RateAge = int(now.Sub(c.loaded).Seconds())
 		c.Age = -1
 		c.Score = -1
 		if c.Count > 0 {
-			c.Age = int(now.Sub(c.measured).Seconds())
+			c.AgeMillis = max(int64(0), now.Sub(c.measured).Milliseconds())
+			c.Age = int(c.AgeMillis / 1000)
 		}
 		if b.valid {
 			c.Confidence = b.confidence

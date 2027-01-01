@@ -179,6 +179,7 @@ func (g *group) pickLocked(reserve bool) (*link, error) {
 		default:
 		}
 	}
+	g.syncBalanceLocked()
 	start := g.next
 	pref := g.platform.Preferred()
 	if pref == 0 || pref == 1 {
@@ -408,6 +409,7 @@ func (g *group) run(l *link, done chan struct{}) {
 			} else {
 				report("checking")
 			}
+			epoch := g.signals.association.Load()
 			var target string
 			var ms float64
 			reason := checkHosts(l.ctx, hosts, func(ctx context.Context, host string) string {
@@ -426,7 +428,10 @@ func (g *group) run(l *link, done chan struct{}) {
 				return
 			}
 			measured = time.Now()
-			g.balance.q[l.id].record(measured, target, ms, reason == "")
+			g.syncBalanceLocked()
+			if l.id != 0 || epoch == g.balance.association {
+				g.balance.q[l.id].record(measured, target, ms, reason == "")
+			}
 			if reason == "" {
 				failures = 0
 				g.ready[l.id] = l
@@ -443,13 +448,15 @@ func (g *group) run(l *link, done chan struct{}) {
 			g.mu.Unlock()
 			report(state)
 		} else if g.extraDue(l, measured, next) {
+			epoch := g.signals.association.Load()
 			ctx, cancel := context.WithTimeout(context.WithValue(l.ctx, sampleKey{}, true), 5*time.Second)
 			var ms float64
 			result := probe(ctx, l, hosts[0], &ms)
 			cancel()
 			measured = time.Now()
 			g.mu.Lock()
-			if g.ready[l.id] == l && g.usable(l) && result == "" {
+			g.syncBalanceLocked()
+			if (l.id != 0 || epoch == g.balance.association) && g.ready[l.id] == l && g.usable(l) && result == "" {
 				g.balance.q[l.id].measure(measured, hosts[0], ms)
 			}
 			g.mu.Unlock()

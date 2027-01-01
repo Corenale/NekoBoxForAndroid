@@ -47,3 +47,5 @@ func (s *MultiPathSignal) ConfigureBalance(strategy, preset, wifi, interval, min
 	s.inner.ConfigureBalance(strategy, preset, wifi, interval, minimum)
 }
 func (s *MultiPathSignal) BalanceSnapshot() string { return s.inner.BalanceSnapshot() }
+
+func (s *MultiPathSignal) InvalidateWifiMetrics() { s.inner.InvalidateWifiMetrics() }

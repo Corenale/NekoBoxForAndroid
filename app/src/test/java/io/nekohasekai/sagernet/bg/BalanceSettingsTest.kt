@@ -21,6 +21,16 @@ class BalanceSettingsTest {
         }
     }
 
+    @Test fun strategyChangesDoNotInterruptFailback() {
+        val policy = WifiPolicy(mode = ChannelMode.WIFI_PREFERRED)
+        val manager = ChannelPolicy()
+        assertEquals(1, manager.decide(policy, false, true, 0).prefer)
+        assertEquals(1, manager.decide(policy, true, true, 1).prefer)
+        val edited = policy.copy(global = BalanceSettings(Strategy.WEIGHTED))
+        assertEquals(1, manager.decide(edited, true, true, 5000).prefer)
+        assertEquals(0, manager.decide(edited, true, true, 10001).prefer)
+    }
+
     @Test fun sparseUnknownHistory() {
         assertEquals("—", probeText(Double.NaN))
         assertEquals("—", probeText(-1.0))

@@ -37,6 +37,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private val lastEvents = mutableMapOf<String, Long>()
     private var previousWeight = -1
     private var measured = false
+    private var collecting = false
     private val rulesReader = WifiRules.Reader()
     private val observer = object : android.os.FileObserver(
         SagerNet.application.noBackupFilesDir.path, android.os.FileObserver.MOVED_TO or android.os.FileObserver.DELETE
@@ -65,38 +66,48 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     private fun configureBalance(value: BalanceSettings) {
         if (value == applied) return
-        if (value.strategy != applied?.strategy) balanceEvent("strategy")
-        if (value.strategy == Strategy.ADAPTIVE && value.preset != applied?.preset) balanceEvent("preset")
+        if (applied != null && value.strategy != applied?.strategy) balanceEvent("strategy")
+        if (applied != null && value.strategy == Strategy.ADAPTIVE && value.preset != applied?.preset) balanceEvent("preset")
         if (value.strategy == Strategy.WEIGHTED) balanceEvent("manual")
         signal.configureBalance(value.strategy.ordinal, value.preset.ordinal, value.wifi, value.interval, value.minimum)
+        balanceView = org.json.JSONObject()
         applied = value
         previousWeight = -1
         measured = false
+        collecting = false
     }
 
     // Only aggregate numeric data and fixed reason codes cross the bridge.
     private fun updateBalance() {
         val next = org.json.JSONObject(signal.balanceSnapshot())
         val channels = next.optJSONArray("Channels") ?: return
-        if (next.optInt("Strategy") != applied?.strategy?.ordinal) return
+        if (next.optInt("Strategy") != applied?.strategy?.ordinal || next.optInt("Preset") != applied?.preset?.ordinal) return
         val now = SystemClock.elapsedRealtime()
         for (i in 0..1) {
             val c = channels.getJSONObject(i)
             val gen = c.getLong("Generation")
             if (gen != generation(i)) return
-            history.sample(i, gen, c.getInt("Count"), now - c.getLong("Age") * 1000, c.getDouble("Last"))
+            history.sample(i, gen, c.getInt("Count"), now - c.getLong("AgeMillis"), c.getDouble("Last"))
         }
         val wifi = channels.getJSONObject(0)
+        val mobile = channels.getJSONObject(1)
+        // Never display a positive weight for a link just revoked by Android.
+        if (!slots[0].ready || !slots[1].ready) {
+            wifi.put("Weight", if (slots[0].ready) 100 else 0)
+            mobile.put("Weight", if (slots[1].ready) 100 else 0)
+            next.put("Reason", "availability")
+        }
         val valid = wifi.getInt("Score") >= 0
         if (valid && !measured) {
             balanceEvent("samples")
             if (applied?.strategy == Strategy.ADAPTIVE) balanceEvent("adaptive")
         }
-        if (!valid && applied?.strategy == Strategy.ADAPTIVE && (measured || previousWeight == -1) &&
-            next.optString("Reason") == "collect") balanceEvent("fallback")
+        val fallback = next.optString("Reason") == "collect"
+        if (fallback && !collecting) balanceEvent("fallback")
+        collecting = fallback
         measured = valid
         val weight = wifi.getInt("Weight")
-        if (previousWeight >= 0 && kotlin.math.abs(weight - previousWeight) >= 5 &&
+        if (previousWeight in 1..99 && kotlin.math.abs(weight - previousWeight) >= 5 &&
             applied?.strategy == Strategy.ADAPTIVE && valid) {
             balanceEvent("weight", " $previousWeight $weight " + next.optString("Reason"))
         }
@@ -210,6 +221,11 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             if (identity != observed || rule != target) {
                 if (rule.route != target.route || rule.profile != target.profile ||
                     rule.id != target.id || (identity != observed && !target.default)) revoke()
+                if (identity != observed && !pending) {
+                    signal.invalidateWifiMetrics()
+                    balanceView = org.json.JSONObject()
+                    balanceEvent("invalid0")
+                }
                 identity = observed
                 rule = target
                 reconcile()

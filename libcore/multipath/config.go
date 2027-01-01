@@ -200,8 +200,21 @@ func Configure(ctx context.Context, o *option.Options, reg *outbound.Registry, p
 				// Re-decode for every generation: even nested TLS and mux options are private.
 				child := service.ExtendContext(l.ctx)
 				var p option.Outbound
-				if err := p.UnmarshalJSONContext(child, raw); err != nil {
+				encoded := raw
+				if l.id == 0 {
+					switch route := platform.WifiRoute(l.generation); route {
+					case "direct":
+						return newWifiDirect(platform, l)
+					case "":
+					default:
+						encoded = []byte(route)
+					}
+				}
+				if err := p.UnmarshalJSONContext(child, encoded); err != nil {
 					return nil, err
+				}
+				if !supported(p) {
+					return nil, unavailable
 				}
 				t := &transport{Adapter: outbound.NewAdapter("endpoint", privateTag, []string{"tcp", "udp"}, nil), platform: platform, link: l, endpoint: p.Options.(option.ServerOptionsWrapper).TakeServerOptions().Build()}
 				service.MustRegister[adapter.OutboundManager](child, isolated{service.FromContext[adapter.OutboundManager](child), t})

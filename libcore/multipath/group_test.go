@@ -361,4 +361,6 @@ func TestVPNOnlyRoutesAndResolverRules(t *testing.T) {
 		t.Fatal("unsafe DNS actions")
 	}
 }
-func (*fakePlatform) ProbeHosts() string { return "" }
+func (*fakePlatform) ProbeHosts() string     { return "" }
+func (*fakePlatform) Preferred() int32       { return -1 }
+func (*fakePlatform) WifiRoute(int64) string { return "" }

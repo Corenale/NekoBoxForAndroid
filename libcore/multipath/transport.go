@@ -33,9 +33,10 @@ func (m isolated) Outbound(tag string) (adapter.Outbound, bool) {
 
 type transport struct {
 	outbound.Adapter
-	platform Platform
-	link     *link
-	endpoint M.Socksaddr
+	platform        Platform
+	link            *link
+	endpoint        M.Socksaddr
+	userDestination bool
 }
 
 func (t *transport) control(_, _ string, c syscall.RawConn) error {
@@ -66,7 +67,9 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 	if d.IsFqdn() {
 		result, err := t.platform.ResolveEndpoint(d.Fqdn, l.id, l.generation)
 		if err != nil {
-			l.failed.Store(true)
+			if !t.userDestination {
+				l.failed.Store(true)
+			}
 			return nil, fmt.Errorf("%w: %w", errDNS, err)
 		}
 		addresses = strings.Fields(result)
@@ -91,7 +94,9 @@ func (t *transport) DialContext(ctx context.Context, network string, d M.Socksad
 	}
 	// Stop assigning new flows until an end-to-end probe succeeds.
 	if ctx.Err() == nil {
-		l.failed.Store(true)
+		if !t.userDestination {
+			l.failed.Store(true)
+		}
 	}
 	return nil, fmt.Errorf("%w: %w", errServer, last)
 }

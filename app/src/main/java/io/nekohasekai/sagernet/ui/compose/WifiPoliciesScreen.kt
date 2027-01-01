@@ -158,7 +158,9 @@ private fun PolicyEditor(original: WifiPolicy, failure: Boolean, cancel: () -> U
                 Text(choices.find { it.id == r.profile }?.name ?: stringResource(R.string.wp_missing))
                 OutlinedTextField(query, { query = it }, label = { Text(stringResource(R.string.wp_search)) }, singleLine = true)
             }
-            items(choices.filter { query.isNotBlank() && "${it.group} ${it.name}".contains(query, true) || query.isEmpty() && it.id == r.profile }) { choice ->
+            items(remember(choices, query) {
+                choices.filter { "${it.group} ${it.name}".contains(query.trim(), true) }.take(20)
+            }) { choice ->
                 FilterChip(r.profile == choice.id, { r = r.copy(profile = choice.id); query = "" },
                     { Text("${choice.group} · ${choice.name}") })
             }

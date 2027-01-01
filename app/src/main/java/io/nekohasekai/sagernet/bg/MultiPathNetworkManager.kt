@@ -71,12 +71,14 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         // WifiManager describes the current association, not an arbitrary
         // Network. Reject ambiguity on devices with concurrent Wi-Fi links.
         return runCatching {
+            val association = WifiRules.identity()
+            if (!association.known) return WifiIdentity()
             val candidates = cm.allNetworks.filter {
                 val caps = cm.getNetworkCapabilities(it)
                 caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             }
-            if (candidates.singleOrNull() != network) WifiIdentity() else WifiRules.identity()
+            if (candidates.singleOrNull() != network) WifiIdentity() else association
         }.getOrDefault(WifiIdentity())
     }
 
@@ -90,17 +92,17 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private fun refreshPolicy() {
         val (network, revision) = synchronized(this) { slots[0].network to wifiRevision }
         val rules = WifiRules.read()
-        val observed = if (rules.any { !it.default && it.enabled }) identify(network) else WifiIdentity()
+        val observed = identify(network)
         val selected = matchWifi(rules, observed)
         val next = synchronized(this) {
             if (closed || revision != wifiRevision) return
             if (network != null) {
-                lossLatch = selected.takeIf { it.mode == ChannelMode.WIFI_ONLY && it.blockLoss }
+                lossLatch = selected.takeIf { it.mode == ChannelMode.WIFI_ONLY }
             } else if (rules.none { it == lossLatch }) lossLatch = null
-            val target = lossLatch ?: selected
+            val target = (lossLatch ?: selected).forAssociation(network != null)
             if (identity != observed || rule != target) {
                 if (rule.route != target.route || rule.profile != target.profile ||
-                    rule.id != target.id || identity != observed) revoke()
+                    rule.id != target.id || (identity != observed && !target.default)) revoke()
                 identity = observed
                 rule = target
                 reconcile()
@@ -110,12 +112,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             target
         }
         val custom = next.route == WifiRoute.CUSTOM_PROFILE
+        val entity = if (custom && network != null) AppData.profiles.getById(next.profile) else null
         val encoded = when (next.route) {
             WifiRoute.SAME_AS_MOBILE -> ""
             WifiRoute.DIRECT -> if (observed.known && observed.hasMac && next.trusted && !next.default) "direct" else "blocked"
-            WifiRoute.CUSTOM_PROFILE -> runCatching { profile.load(next.profile) }.getOrDefault("blocked")
+            WifiRoute.CUSTOM_PROFILE -> runCatching { profile.load(entity) }.getOrDefault("blocked")
         }
-        val label = if (custom) AppData.profiles.getById(next.profile)?.mpName().orEmpty() else mainName
+        val label = if (custom) entity?.mpName().orEmpty() else mainName
         synchronized(this) {
             if (closed || revision != wifiRevision || rule != next) return
             wifiName = label
@@ -125,7 +128,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
                 pending = false
                 if (encoded == "direct") event("policy authorized")
                 if (encoded == "blocked") event("policy unavailable")
-                record()
+                publishNetworks()
             }
             reconcile()
         }
@@ -260,7 +263,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     }
 
     @Synchronized
-    fun networks() = slots.filter { it.generation > 0 }.mapNotNull { it.network }.toTypedArray()
+    fun networks() = slots.indices.filter { generation(it) > 0 }.mapNotNull { slots[it].network }.toTypedArray()
 
     @Synchronized
     override fun generation(channel: Int): Long {
@@ -275,6 +278,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         check(!closed && generation > 0 && this.generation(channel) == generation)
         val network = checkNotNull(slot.network)
         if (channel == 0 && route == "direct" && (identify(network) != identity || !identity.known || !identity.hasMac)) {
+            wifiRevision++
             revoke()
             error("Wi-Fi identity changed")
         }

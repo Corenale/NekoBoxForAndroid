@@ -22,6 +22,19 @@ class WifiPolicyTest {
         assertEquals(WifiPolicy(),matchWifi(listOf(direct.copy(id="default")),wifi))
     }
 
+    @Test fun disconnectIsDifferentFromFailedProbe() {
+        val only = WifiPolicy(mode = ChannelMode.WIFI_ONLY)
+        val engine = ChannelPolicy()
+        assertEquals(Plan(true, false), engine.decide(only.forAssociation(true), false, true, 0))
+        assertEquals(Plan(false, true), engine.decide(only.forAssociation(false), false, true, 1))
+        assertEquals(ChannelMode.WIFI_ONLY, only.copy(blockLoss = true).forAssociation(false).mode)
+        assertEquals(only, only.forAssociation(true))
+    }
+
+    @Test fun redactedBssidCannotBypassSpecificRule() {
+        assertEquals(WifiPolicy(), matchWifi(listOf(basic, direct), wifi.copy(bssid = "02:00:00:00:00:00")))
+    }
+
     @Test fun onlyAndStandby() {
         val engine = ChannelPolicy()
         assertEquals(Plan(true,false),engine.decide(basic.copy(mode=ChannelMode.WIFI_ONLY),false,true,0))

@@ -1,8 +1,7 @@
 package io.nekohasekai.sagernet.bg
 
-import android.util.AtomicFile
+import java.io.FileOutputStream
 import io.nekohasekai.sagernet.SagerNet
-import io.nekohasekai.sagernet.database.AppData
 import io.nekohasekai.sagernet.database.ProxyEntity
 import io.nekohasekai.sagernet.fmt.buildConfig
 import io.nekohasekai.sagernet.fmt.KryoConverters
@@ -31,6 +30,7 @@ internal object WifiRules {
         }
     }
 
+    @Synchronized
     fun save(rules: List<WifiPolicy>) {
         require(rules.count { it.default } == 1 && rules.map { it.id }.distinct().size == rules.size)
         val array = JSONArray()
@@ -41,15 +41,14 @@ internal object WifiRules {
                 .put("profile",r.profile).put("mode",r.mode.name).put("hot",r.hot)
                 .put("blockLoss",r.blockLoss).put("seconds",r.seconds).put("trusted",r.trusted))
         }
-        val atomic = AtomicFile(file)
-        val stream = atomic.startWrite()
-        try {
-            stream.write(array.toString().toByteArray())
-            atomic.finishWrite(stream)
-        } catch (e: Exception) {
-            atomic.failWrite(stream)
-            throw e
+        // Publish a complete snapshot across the UI and VPN processes, even
+        // on versions where AtomicFile writes directly to the base file.
+        val temp = File(file.parentFile, file.name + ".new")
+        FileOutputStream(temp).use {
+            it.write(array.toString().toByteArray())
+            it.fd.sync()
         }
+        android.system.Os.rename(temp.path, file.path)
     }
 }
 
@@ -65,8 +64,9 @@ internal class WifiProfile {
     private var lastBean = byteArrayOf()
     private var outbound = ""
 
-    fun load(id: Long): String {
-        val profile = AppData.profiles.getById(id)?.takeIf { it.mpCompatible() } ?: return "blocked"
+    fun load(profile: ProxyEntity?): String {
+        if (profile == null || !profile.mpCompatible()) return "blocked"
+        val id = profile.id
         val bytes = KryoConverters.serialize(profile.requireBean())
         if (lastId == id && bytes.contentEquals(lastBean)) return outbound
         val config = buildConfig(profile, forTest = true, showSubscriptionRoutingUnavailable = false)

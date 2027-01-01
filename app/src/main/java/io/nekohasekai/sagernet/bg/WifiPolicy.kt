@@ -38,12 +38,17 @@ internal fun matchWifi(rules: List<WifiPolicy>, identity: WifiIdentity): WifiPol
     val fallback = rules.singleOrNull { it.default && it.enabled && it.route != WifiRoute.DIRECT } ?: WifiPolicy()
     if (!identity.known) return fallback
     val matches = rules.filter { !it.default && it.enabled && it.ssid == identity.ssid }
+    if (!identity.hasMac && matches.any { it.macs.isNotEmpty() }) return fallback
     val specific = matches.filter { identity.hasMac && it.macs.any { mac -> mac.equals(identity.bssid, true) } }
     val candidates = specific.ifEmpty { matches.filter { it.macs.isEmpty() } }
     val rule = candidates.singleOrNull() ?: return fallback
     if (rule.route == WifiRoute.DIRECT && (!rule.trusted || !identity.hasMac)) return fallback
     return rule
 }
+
+internal fun WifiPolicy.forAssociation(connected: Boolean): WifiPolicy =
+    if (!connected && mode == ChannelMode.WIFI_ONLY && !blockLoss) copy(mode = ChannelMode.MOBILE_ONLY)
+    else this
 
 internal data class Plan(val wifi: Boolean, val mobile: Boolean, val prefer: Int = -1)
 

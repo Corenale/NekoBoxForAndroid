@@ -259,14 +259,8 @@ internal class GlobalSettingsOperations(private val fragment: SettingsFragment) 
     private fun writeProfilerZip(output: File, profiler: File) {
         ZipOutputStream(FileOutputStream(output)).use { zip ->
             addText(zip, "report-header.txt", CrashHandler.buildReportHeader())
-            try {
-                Runtime.getRuntime().exec(arrayOf("logcat", "-d")).inputStream.use {
-                    zip.putNextEntry(ZipEntry("logcat.txt")); it.copyTo(zip); zip.closeEntry()
-                }
-            } catch (error: IOException) {
-                addText(zip, "logcat.txt", "Export logcat error: ${CrashHandler.formatThrowable(error)}")
-            }
-            addBytes(zip, "neko.log", SendLog.getNekoLog(0))
+            addText(zip, "logcat.txt", SendLog.systemSummary())
+            addText(zip, "neko.log", SendLog.coreSummary())
             profiler.walkTopDown().filter(File::isFile)
                 .sortedBy { it.relativeTo(profiler).invariantSeparatorsPath }.forEach { file ->
                     zip.putNextEntry(ZipEntry("profiler/${file.relativeTo(profiler).invariantSeparatorsPath}"))

@@ -139,16 +139,19 @@ func (q quality) reliability(now time.Time) float64 {
 }
 
 type evidence struct {
+	effective        [2]float64
+	states           [2]int
 	loads            [2]int64
 	measured, loaded [2]time.Time
 	failure          [2]int
 	expired          [2]bool
 }
 type scheduler struct {
-	options  uint32
-	learners [2]learner
-	decision decision
-	ramp     int
+	options     uint32
+	learners    [2]learner
+	decision    decision
+	ramp        int
+	accelerated [2]time.Time
 
 	applied              *settingsBalance
 	prior                evidence
@@ -172,6 +175,8 @@ func fraction(a, b float64) float64 {
 	return a / (a + b)
 }
 func (b *scheduler) reset(i int32, gen int64) {
+	b.accelerated[i] = time.Time{}
+	b.decision = decision{}
 	b.q[i] = quality{Generation: gen}
 	b.learners[i] = learner{}
 	b.both = false
@@ -185,6 +190,7 @@ func (b *scheduler) configure(c settingsBalance) {
 	if b.cfg == c {
 		return
 	}
+	b.decision = decision{}
 	b.cfg = c
 	b.ramp = 0
 	b.returning = 0
@@ -283,6 +289,16 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	current := evidence{loads: load}
 	evolving := false
 	for i, q := range b.q {
+		if b.enabled(learn) {
+			l := &b.learners[i]
+			current.effective[i] = l.Usage.Effective
+			current.states[i] = l.State
+			for _, r := range l.Rates {
+				if r.Count > 0 && r.Age <= 185 {
+					evolving = true
+				}
+			}
+		}
 		current.measured[i] = q.measured
 		current.loaded[i] = q.loaded
 		current.failure[i] = q.Failure
@@ -351,7 +367,13 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 			b.ramp = -1
 		}
 	}
-	if b.enabled(fastDrop) && delta*penalty > 0 {
+	degraded := 0
+	if penalty > 0 {
+		degraded = 1
+	}
+	sample := b.learners[degraded].lastProbe
+	if b.enabled(fastDrop) && delta*penalty > 0 && sample.After(b.accelerated[degraded]) {
+		b.accelerated[degraded] = sample
 		d.Limit = 15
 		if absPenalty := math.Abs(float64(penalty)); absPenalty >= 30 {
 			d.Limit = 25
@@ -480,7 +502,8 @@ func (g *group) refreshBalance(now time.Time) {
 				if l := g.ready[i]; l != nil {
 					u = l.sampleUsage(now)
 				}
-				if u.RecentBytes >= 4096 || down-w.down+up-w.up >= 4096 {
+				delta := down - w.down + up - w.up
+				if delta >= 4096 || delta > 0 && !b.enabled(learn) {
 					b.traffic = now
 				}
 				rx, tx := float64(down-w.down)*8e-6/dt, float64(up-w.up)*8e-6/dt
@@ -518,7 +541,7 @@ func (g *group) refreshBalance(now time.Time) {
 		}
 	}
 	b.update(now, live, load)
-	v.Saving = now.Sub(b.traffic) > 60*time.Second
+	v.Saving = now.Sub(b.traffic) > 60*time.Second && now.Sub(g.signals.start) > 60*time.Second
 	v.Decision = b.decision
 	v.Cancelled = g.signals.cancelled.Load()
 	v.Retiring = g.signals.retiring.Load()

@@ -173,6 +173,9 @@ func (l *learner) analyse(now time.Time, q quality) {
 	if !l.degraded.IsZero() {
 		l.LastDegradation = int(now.Sub(l.degraded).Seconds())
 	}
+	if l.Counts[idle] == 0 {
+		l.stableMean, l.stableJitter, l.TypicalJitter = 0, 0, 0
+	}
 	if l.Counts[idle] < 3 || now.Sub(q.measured) > 120*time.Second {
 		l.transition(now, unknown)
 		l.bad = 0
@@ -182,15 +185,18 @@ func (l *learner) analyse(now time.Time, q quality) {
 		l.Relative = 0
 	}
 	l.BaselineConfidence = min(1, float64(l.Counts[0])/5) * max(0, 1-now.Sub(l.observed[0]).Seconds()/900)
-	l.JitterConfidence = min(1, float64(q.Count-1)/4) * max(0, 1-now.Sub(q.measured).Seconds()/120)
-	if q.measured.IsZero() || q.measured == l.lastProbe || l.sequence < 3 || now.Sub(q.measured) > 5*time.Second {
+	l.JitterConfidence = max(0, min(1, float64(q.Count-1)/4)) * max(0, 1-now.Sub(q.measured).Seconds()/120)
+	if q.measured.IsZero() || q.measured == l.lastProbe || now.Sub(q.measured) > 5*time.Second {
 		return
 	}
 	l.lastProbe = q.measured
-	d := l.Direction
-	if d != idle && l.rate[0]+l.rate[1] < .35 {
+	if l.sequence < 3 || now.Sub(l.lastSample) > 3*time.Second {
 		return
 	}
+	d := l.Direction
+	// A low-volume probe can clear a previous incident. It cannot
+	// establish a loaded baseline or imply a capacity reduction.
+	light := d != idle && l.rate[0]+l.rate[1] < .35
 	base := l.Latencies[0]
 	if q.Count >= 2 {
 		if l.TypicalJitter == 0 {
@@ -198,14 +204,16 @@ func (l *learner) analyse(now time.Time, q quality) {
 		}
 		l.RecentJitter = q.Jitter
 	}
-	if l.Counts[d] == 0 {
-		l.Latencies[d] = q.Last
-	} else {
-		x := l.Latencies[d]
-		l.Latencies[d] += .25 * (min(2*x, max(.5*x, q.Last)) - x)
+	if !light {
+		if l.Counts[d] == 0 {
+			l.Latencies[d] = q.Last
+		} else {
+			x := l.Latencies[d]
+			l.Latencies[d] += .25 * (min(2*x, max(.5*x, q.Last)) - x)
+		}
+		l.observed[d] = q.measured
+		l.Counts[d]++
 	}
-	l.observed[d] = q.measured
-	l.Counts[d]++
 	if l.Counts[0] < 3 {
 		return
 	}
@@ -221,7 +229,8 @@ func (l *learner) analyse(now time.Time, q quality) {
 	extreme := delta >= max(300., base*2)
 	jitter := q.Jitter > max(35., 2*l.TypicalJitter)
 	slow := max(l.Rates[0].low, l.Rates[1].low) >= 5
-	if d != idle && l.Counts[d] >= 2 {
+	l.Category = 0
+	if !light && d != idle && l.Counts[d] >= 2 {
 		l.Increase = l.Latencies[d] - base
 		l.Relative = 100 * l.Increase / base
 		l.Category = 1
@@ -240,7 +249,7 @@ func (l *learner) analyse(now time.Time, q quality) {
 		l.good = 0
 		l.bad++
 		switch {
-		case l.bad >= 3 && extreme && (slow || jitter || high):
+		case l.bad >= 3 && extreme:
 			l.transition(now, severe)
 		case l.bad >= 3 && (high || jitter || slow || now.Sub(l.lastFailure) < time.Minute):
 			l.transition(now, congested)

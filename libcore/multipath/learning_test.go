@@ -2,8 +2,10 @@ package multipath
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -141,12 +143,16 @@ func TestSimulateSmart(t *testing.T) {
 			start := time.Unix(100000, 0)
 			result := ""
 			live := online
-			for sec := -120; sec <= 180; sec++ {
+			begin := -120
+			if name == "D" {
+				begin = -1800
+			}
+			for sec := begin; sec <= 180; sec++ {
 				now := start.Add(time.Duration(sec) * time.Second)
 				rate := [2][2]float64{{30, 0}, {60, 0}}
 				delay := [2]float64{150, 150}
 				users := [2]int64{5, 5}
-				if sec < -60 {
+				if sec < -60 || name == "D" && sec < 0 {
 					rate = [2][2]float64{}
 				}
 				if sec >= 0 {
@@ -163,7 +169,7 @@ func TestSimulateSmart(t *testing.T) {
 							rate = [2][2]float64{{0, 3}, {0, 15}}
 						}
 					case "D":
-						now = now.Add(30 * time.Minute)
+
 						if sec < 30 {
 							rate = [2][2]float64{}
 						}
@@ -206,7 +212,7 @@ func TestSimulateSmart(t *testing.T) {
 					}
 					b.learners[i].traffic(now, rate[i][0], rate[i][1], u)
 					b.q[i].observe(now, rate[i][0], rate[i][1], users[i])
-					if sec%10 == 0 {
+					if sec%10 == 0 && (name != "D" || sec >= 30 || sec%60 == 0) {
 						b.q[i].record(now, "same", delay[i], true)
 					}
 					b.learners[i].analyse(now, b.q[i])
@@ -223,10 +229,20 @@ func TestSimulateSmart(t *testing.T) {
 					if name == "F" && sec == 30 && w != 90 {
 						t.Fatal("rejoin", w)
 					}
+					if name == "G" && sec == 70 && b.learners[1].State != normal {
+						t.Fatal("light traffic should permit recovery")
+					}
+					if name == "H" && sec >= 10 && sec <= 90 && b.penalty(0) != b.penalty(1) {
+						t.Fatal("common degradation")
+					}
+					if name == "F" && !live[1] {
+						result += " 100/-/-"
+						continue
+					}
 					if name == "E" && b.learners[1].State >= congested {
 						t.Fatal("spike")
 					}
-					result += fmt.Sprintf(" %d/%d/%d", w, int(b.learners[1].Rates[0].Confidence*100), b.learners[1].State)
+					result += fmt.Sprintf(" %d/%d/%d", w, int(b.learners[1].Rates[map[bool]int{true: 1}[name == "C" && sec >= 60]].Confidence*100), b.learners[1].State)
 				}
 			}
 			t.Logf("%s %d%s", name, preset, result)
@@ -242,5 +258,160 @@ func BenchmarkLearn(b *testing.B) {
 		n = n.Add(time.Second)
 		l.traffic(n, 30, 0, usage{Active: 3})
 		l.analyse(n, q)
+	}
+}
+
+func TestSmartLimitsAndLegacy(t *testing.T) {
+	n := time.Unix(100000, 0)
+	s := synthetic(1, n, [3]float64{30, 150, 0}, [3]float64{30, 150, 0})
+	s.options = 15
+	s.cfg.Minimum = 24
+	s.learners[1].State = severe
+	s.learners[1].lastProbe = n
+	s.update(n.Add(25*time.Second), online, [2]int64{})
+	if s.weight != 75 || s.decision.Limit != 25 || !s.decision.FloorApplied {
+		t.Fatal(s.decision, s.weight)
+	}
+	s.update(n.Add(30*time.Second), online, [2]int64{})
+	if s.decision.Limit != 10 || s.weight > 76 {
+		t.Fatal("repeated acceleration")
+	}
+	s.learners[1].State = recovering
+	s.update(n.Add(35*time.Second), online, [2]int64{})
+	if s.weight != 70 || !s.decision.Recovery {
+		t.Fatal("recovery", s.weight)
+	}
+	for _, strategy := range []int{roundRobin, weighted, least, latency, adaptive} {
+		s.configure(settingsBalance{strategy, 1, 32, 30, 10})
+		original := s
+		original.options = 0
+		if strategy == adaptive {
+			s.options = 14
+		}
+		for i := range 100 {
+			load := [2]int64{int64(i % 4), 2}
+			now := n.Add(time.Duration(i) * time.Second)
+			s.update(now, online, load)
+			original.update(now, online, load)
+			if s.choose(i%2, load) != original.choose(i%2, load) {
+				t.Fatal(strategy)
+			}
+		}
+	}
+}
+func TestIdleProbeBudget(t *testing.T) {
+	g, _ := fixture(t)
+	g.signals = NewSignals(0, 0)
+	g.signals.ConfigureSmart(15, 0)
+	g.signals.ConfigureBalance(adaptive, 1, 50, 10, 10)
+	n := time.Now()
+	g.refreshBalance(n.Add(-time.Second))
+	g.stats[0].up.Add(64)
+	g.refreshBalance(n)
+	due := func() bool { return g.extraDue(g.ready[0], n.Add(-time.Minute), n.Add(time.Minute)) }
+	if due() {
+		t.Fatal("keepalive")
+	}
+	g.stats[0].up.Add(10000)
+	g.refreshBalance(n.Add(time.Second))
+	if !due() {
+		t.Fatal("active")
+	}
+	g.ready[1] = nil
+	if due() {
+		t.Fatal("standby")
+	}
+}
+func BenchmarkSmartRecalculate(b *testing.B) {
+	now := time.Now()
+	s := synthetic(1, now, [3]float64{30, 60, 8}, [3]float64{60, 40, 5})
+	s.options = 15
+	for i := range 2 {
+		s.learners[i].Rates[0] = directionRate{Recent: 30, Typical: 35, Confidence: .9, Count: 20}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		s.last = time.Time{}
+		s.update(now, online, [2]int64{4, 5})
+	}
+}
+
+func TestLoopbackBlockedRead(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for i := range 100 {
+		socket, e := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+		if e != nil {
+			t.Fatal(e)
+		}
+		peer, e := listener.Accept()
+		if e != nil {
+			socket.Close()
+			t.Fatal(e)
+		}
+		var stats counters
+		l := newLink(t.Context(), 0, int64(i+1), &stats)
+		owner, _ := l.track(socket, true)
+		c := stream{socket, owner}
+		if e = c.SetReadDeadline(time.Now().Add(2 * time.Millisecond)); e != nil {
+			t.Fatal(e)
+		}
+		var buf [1]byte
+		if _, e = c.Read(buf[:]); !errors.Is(e, os.ErrDeadlineExceeded) {
+			t.Fatal(e)
+		}
+		c.SetReadDeadline(time.Time{})
+		result := make(chan error, 1)
+		go func() { _, readErr := c.Read(buf[:]); result <- readErr }()
+		l.stop()
+		peer.Close()
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("successful read")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("retired read stuck")
+		}
+		if stats.leases.Load() != 0 {
+			t.Fatal("leak")
+		}
+	}
+}
+
+func TestSmartThreeDays(t *testing.T) {
+	var b scheduler
+	b.options = 15
+	b.configure(settingsBalance{adaptive, 1, 50, 30, 17})
+	now := time.Unix(100000, 0)
+	for sec := range 72 * 3600 {
+		now = now.Add(time.Second)
+		for i := range 2 {
+			if sec%3600 == 0 {
+				b.reset(int32(i), int64(sec+1))
+			}
+			if sec%60 == 0 {
+				b.q[i].record(now, "same", 420, true)
+			}
+			var u usage
+			if sec%3600 > 3300 {
+				u = usage{Active: 3, Effective: 3}
+			}
+			b.learners[i].traffic(now, float64(u.Active)*10, 0, u)
+			b.learners[i].analyse(now, b.q[i])
+			if b.learners[i].State > normal {
+				t.Fatal("high baseline", sec)
+			}
+		}
+		b.update(now, online, [2]int64{})
+		if b.share([2]int64{}) != 50 {
+			t.Fatal(sec)
+		}
+	}
+	if b.learners[0].Rates[0].Confidence != 1 {
+		t.Fatal("confidence")
 	}
 }

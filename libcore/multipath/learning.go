@@ -82,6 +82,7 @@ func (r *directionRate) observe(now time.Time, rate float64, active int64) {
 }
 
 type monitor struct {
+    BaselineExpired bool
 	Usage                                                                  usage
 	Rates                                                                  [2]directionRate
 	Direction, State, Category                                             int
@@ -154,6 +155,7 @@ func (l *learner) analyse(now time.Time, q quality) {
 	}
 	for i, t := range l.observed {
 		if !t.IsZero() && now.Sub(t) > 15*time.Minute {
+            if i==idle {l.BaselineExpired=true}
 			l.Counts[i] = 0
 			l.Latencies[i] = 0
 		}
@@ -204,7 +206,7 @@ func (l *learner) analyse(now time.Time, q quality) {
 		}
 		l.RecentJitter = q.Jitter
 	}
-	if !light {
+	if !light && (d!=idle || l.rate[0]+l.rate[1]==0 || l.Usage.Active==0 && l.Usage.Light==0) {
 		if l.Counts[d] == 0 {
 			l.Latencies[d] = q.Last
 		} else {
@@ -213,6 +215,7 @@ func (l *learner) analyse(now time.Time, q quality) {
 		}
 		l.observed[d] = q.measured
 		l.Counts[d]++
+        if d==idle {l.BaselineExpired=false}
 	}
 	if l.Counts[0] < 3 {
 		return

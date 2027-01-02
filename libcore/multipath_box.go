@@ -51,3 +51,7 @@ func (s *MultiPathSignal) BalanceSnapshot() string { return s.inner.BalanceSnaps
 func (s *MultiPathSignal) InvalidateWifiMetrics() { s.inner.InvalidateWifiMetrics() }
 
 func (s *MultiPathSignal) ResourceSnapshot() string { return s.inner.ResourceSnapshot() }
+
+func (s *MultiPathSignal) ConfigureSmart(flags, preference int32) {
+	s.inner.ConfigureSmart(flags, preference)
+}

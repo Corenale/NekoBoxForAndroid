@@ -94,7 +94,7 @@ func (l *link) track(socket io.Closer, logical bool) (*lease, error) {
 	c := &lease{l: l, socket: socket, logical: logical}
 	l.live[c] = struct{}{}
 	l.stats.leases.Add(1)
-	c.last = time.Now().Add(-5 * time.Second)
+	c.last = time.Now()
 	if logical {
 		l.stats.active.Add(1)
 	}

@@ -11,6 +11,7 @@ import (
 // No clock, lock or allocation on the data path. Only the sampler touches
 // last/blocked/suspect, under link.mu.
 type activity struct {
+	meaningful    bool
 	bytes         atomic.Int64
 	writers       atomic.Int32
 	udp           atomic.Bool
@@ -43,6 +44,7 @@ func (l *link) sampleUsage(now time.Time) usage {
 		n := c.bytes.Swap(0)
 		u.RecentBytes += n
 		if n >= 4096 {
+			c.meaningful = true
 			c.last = now
 		}
 		if c.writers.Load() == 0 || n > 0 {
@@ -57,7 +59,7 @@ func (l *link) sampleUsage(now time.Time) usage {
 		switch {
 		case c.suspect:
 			u.Stalled++
-		case now.Sub(c.last) < 5*time.Second:
+		case c.meaningful && now.Sub(c.last) < 5*time.Second:
 			u.Active++
 		case now.Sub(c.last) >= 60*time.Second:
 			u.LongIdle++

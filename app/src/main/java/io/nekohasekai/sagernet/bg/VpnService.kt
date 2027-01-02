@@ -161,26 +161,41 @@ class VpnService :
         // payload produced by libcore (flattened from sing-box's effective TUN
         // options). Only per-app routing, HTTP proxy, metering, the session name
         // and the ParcelFileDescriptor lifecycle remain app-owned below.
-        val plan = AndroidTunPayload.parse(tunPayloadJson)
+        val plan = try { AndroidTunPayload.parse(tunPayloadJson) } catch (e: Exception) {
+            if (multiPath == null) throw e
+            throw IllegalStateException(getString(R.string.sm_profile), e)
+        }
         metered = DataStore.meteredNetwork
-        val builder =
-            Builder()
+        val builder = Builder()
+        try {
+            builder
                 .setConfigureIntent(SagerNet.configureIntent(this))
                 .setSession(getString(R.string.app_name))
                 .setMtu(plan.mtu)
 
-        // interface addresses (IPv4 and/or IPv6, never an unrequested family)
-        plan.inet4Address?.let { builder.addAddress(it.address, it.prefixLength) }
-        plan.inet6Address?.let { builder.addAddress(it.address, it.prefixLength) }
+            // interface addresses (IPv4 and/or IPv6, never an unrequested family)
+            plan.inet4Address?.let { builder.addAddress(it.address, it.prefixLength) }
+            plan.inet6Address?.let { builder.addAddress(it.address, it.prefixLength) }
 
-        // Effective in-TUN DNS servers computed by sing-tun 1.14 from
-        // dns_mode/dns_address and the configured address families.
-        plan.dnsServers.forEach(builder::addDnsServer)
+            // Effective in-TUN DNS servers computed by sing-tun 1.14 from
+            // dns_mode/dns_address and the configured address families.
+            plan.dnsServers.forEach(builder::addDnsServer)
+        } catch (e: IllegalArgumentException) {
+            if (multiPath == null) throw e
+            throw IllegalStateException(getString(R.string.sm_profile), e)
+        } catch (e: SecurityException) {
+            if (multiPath == null) throw e
+            throw IllegalStateException(getString(R.string.sm_permission), e)
+        }
 
         // route ranges flattened by sing-box BuildAutoRouteRanges(true)
         if (multiPath != null) {
-            if (plan.inet4Address != null) builder.addRoute("0.0.0.0", 0)
-            if (plan.inet6Address != null) builder.addRoute("::", 0)
+            try {
+                if (plan.inet4Address != null) builder.addRoute("0.0.0.0", 0)
+                if (plan.inet6Address != null) builder.addRoute("::", 0)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalStateException(getString(R.string.sm_route), e)
+            }
         } else {
             plan.inet4Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
             plan.inet6Routes.forEach { builder.addRoute(it.address, it.prefixLength) }
@@ -287,6 +302,10 @@ class VpnService :
             httpProxyPlan = VpnHttpProxyPlan(proxyHost, DataStore.mixedPort, exclusions)
         }
 
+        multiPath?.coverage = listOf(0, if (plan.inet4Address != null) 1 else 0,
+            if (plan.inet6Address != null) 1 else 0, if (plan.dnsServers.isNotEmpty()) 1 else 0,
+            if (effectiveBypass == true) effectiveApplications.size else 0,
+            if (effectiveBypass == false) effectiveApplications.size else 0)
         val requestedTunPlan = VpnTunPlan(
             core = plan,
             metered = metered,
@@ -310,7 +329,15 @@ class VpnService :
 
         reuseTunOnNextOpen = false
         val previousConnection = conn
-        val newConnection = builder.establish() ?: throw NullConnectionException()
+        val newConnection = if (multiPath == null) builder.establish() ?: throw NullConnectionException()
+        else try {
+            builder.establish() ?: throw IllegalStateException(getString(
+                if (BaseVpnService.prepare(this) != null) R.string.sm_permission else R.string.sm_tun))
+        } catch (e: SecurityException) {
+            throw IllegalStateException(getString(R.string.sm_permission), e)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalStateException(getString(R.string.sm_tun), e)
+        }
         conn = newConnection
         activeTunPlan = requestedTunPlan
         previousConnection?.let { previous ->

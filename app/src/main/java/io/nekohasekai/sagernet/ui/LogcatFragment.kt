@@ -39,7 +39,8 @@ class LogcatFragment : ToolbarFragment() {
                     onOpenDrawer = { (requireActivity() as MainActivity).openDrawer() },
                     onSendLog = {
                         val context = requireContext()
-                        runOnDefaultDispatcher { SendLog.sendLog(context, "NB4A") }
+                        val service = (activity as? MainActivity)?.connection?.service
+                        runOnDefaultDispatcher { SendLog.sendLog(context, "NB4A", runCatching { service?.multiPathDashboard(0,0,21) }.getOrNull().orEmpty()) }
                     },
                     onCopyLog = ::copyAllLogs,
                 )
@@ -59,7 +60,8 @@ class LogcatFragment : ToolbarFragment() {
 
     private fun copyAllLogs() {
         viewLifecycleOwner.lifecycleScope.launch {
-            val log = withContext(Dispatchers.IO) { SendLog.buildLog() }
+            val service = (activity as? MainActivity)?.connection?.service
+            val log = withContext(Dispatchers.IO) { SendLog.buildLog(runCatching { service?.multiPathDashboard(0,0,21) }.getOrNull().orEmpty()) }
             val copied = SagerNet.trySetPrimaryClip(log)
             Toast.makeText(
                 requireContext(),

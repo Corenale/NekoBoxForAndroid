@@ -168,7 +168,7 @@ internal fun Panel(title: String, content: @Composable ColumnScope.() -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: ServiceProvider, menu: () -> Unit) {
-    val feed = rememberFeed(service, paused = page == "options")
+    val feed = rememberFeed(service, paused = page in listOf("options","history","resources"))
     var enabled by remember { mutableStateOf(DataStore.enableMultiPath) }
     val speeds = stringResource(R.string.mp_rate_units)
     val sizes = stringResource(R.string.mp_units)
@@ -176,6 +176,8 @@ internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: 
     val home = page == "home"
     Scaffold(topBar = {
         TopAppBar(title = { Text(stringResource(when (page) {
+            "history" -> R.string.sm_history
+            "resources" -> R.string.sm_resources
             "events" -> R.string.mp_events
             "rules" -> R.string.wp_rules
             "options" -> R.string.mp_options
@@ -191,7 +193,8 @@ internal fun MultiPathScreen(page: String, navigate: (String) -> Unit, service: 
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (page) {
                 "rules" -> WifiPoliciesScreen(policyName(feed.data))
-                "events" -> Events(feed)
+                "events" -> Events(feed, navigate)
+                "history", "resources" -> HistoryPage(service, page == "resources")
                 "options" -> Options { navigate("home") }
                 else -> Home(feed, units, enabled, navigate)
             }
@@ -220,7 +223,7 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
             Panel(stringResource(R.string.wp_active, policyName(d))) {
                 Text(stringResource(modeLabel(ChannelMode.valueOf(d.policy.getString("mode")))))
                 Text(stringResource(routeLabel(WifiRoute.valueOf(d.policy.getString("route")))))
-                if (d.policy.optBoolean("permission") && d.links[0].physical != "missing") Text(stringResource(R.string.wp_unknown))
+                if (d.policy.optBoolean("permission") && d.links[0].physical != "missing") IdentityHelp()
             }
             Spacer(Modifier.height(12.dp))
             Panel(stringResource(R.string.mp_combined)) {
@@ -250,6 +253,20 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
             }
         }
         item { feed.data?.let { BalancePanel(it.policy) } }
+        item {
+            feed.data?.takeIf { it.policy.optBoolean("history") }?.let { d ->
+                TextButton({ navigate("history") }) { Text(stringResource(R.string.sm_history)) }
+                if (d.policy.optJSONObject("balance")?.optInt("Strategy") == 1) {
+                    val end = d.now/1000
+                    val series = remember(d.points,end,period) {
+                        List(2) { i -> d.points.mapNotNull { p ->
+                            p.rates.getOrNull(i+4)?.let { p.time/1000 to it }
+                        }.toMap() }
+                    }
+                    SmartChart(3, series, end, period, true)
+                }
+            }
+        }
         items(listOf(1,0)) { dir -> feed.data?.let { Plot(it, dir, period, mask, units) } }
         item { feed.data?.let { LatencyPlot(it.policy.optString("probes"), it.now, period) } }
         items(2) { i -> feed.data?.let { LinkCard(it, i, units) } }
@@ -328,10 +345,10 @@ private fun LinkCard(d: Dashboard, i: Int, units: Units) {
     val f = c.fields
     var expanded by rememberSaveable { mutableStateOf(false) }
     val name = stringResource(if (i == 0) R.string.mp_wifi else R.string.mp_mobile)
-    val identity = remember(f[11], c.physical) {
-        if (c.physical == "missing") "" else if (i == 0) {
-            runCatching { SagerNet.application.nativeInterface.wifiState().substringBeforeLast(',') }.getOrDefault("")
-        } else mobileType()
+    val identity = when {
+        c.physical == "missing" -> ""
+        i == 0 -> visibleWifiName(f[11])
+        else -> remember(f[11],c.physical) { mobileType() }
     }
     val policy = d.policy
     val direct = i == 0 && policy.optString("route") == "DIRECT"
@@ -423,7 +440,7 @@ private fun Session(d: Dashboard, units: Units, reset: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Events(feed: Feed) {
+private fun Events(feed: Feed, navigate: (String) -> Unit) {
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var auto by rememberSaveable { mutableStateOf(true) }
     val context = LocalContext.current
@@ -492,6 +509,7 @@ private fun Events(feed: Feed) {
                 TextButton(onClick = {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("MultiPath", rows.joinToString("\n")))
                 }) { Text(stringResource(R.string.mp_copy)) }
+                TextButton({ navigate("resources") }) { Text(stringResource(R.string.sm_resources)) }
                 TextButton(onClick = { feed.action = 2 }) { Text(stringResource(R.string.mp_clear)) }
                 FilterChip(auto, { auto = !auto }, { Text(stringResource(R.string.mp_scroll)) })
             }

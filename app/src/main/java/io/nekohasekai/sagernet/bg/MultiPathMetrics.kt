@@ -44,12 +44,12 @@ internal class MultiPathMetrics(val start: Long) {
 
     fun uptime(i: Int, now: Long) = available[i] + if (since[i] < 0) 0 else now - since[i]
 
-    fun sample(now: Long, counters: List<Long>) {
+    fun sample(now: Long, counters: List<Long>, weights: List<Double> = emptyList()) {
         val elapsed = now - last
         if (elapsed < 900) return
         val point = MpPoint(now, counters.mapIndexed { i, bytes ->
             (bytes - previous[i]).coerceAtLeast(0) * 8.0 / elapsed // kbit/s
-        })
+        } + weights)
         for (i in 0..1) peaks[i] = maxOf(peaks[i], point.total(i))
         while (history.isNotEmpty() && (history.size >= 900 || now - history.first().time > 900000)) {
             history.removeFirst()

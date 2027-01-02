@@ -38,6 +38,14 @@ func (g *group) syncBalanceLocked() {
 		return
 	}
 	b := &g.balance
+	if options := g.signals.smart.Load(); options != b.options {
+		if options&learn != b.options&learn {
+			b.learners = [2]learner{}
+		}
+		b.options = options
+		b.last = time.Time{}
+		b.ramp = 0
+	}
 	if epoch := g.signals.association.Load(); epoch != b.association {
 		b.association = epoch
 		b.reset(0, b.q[0].Generation)
@@ -131,12 +139,20 @@ func (q quality) reliability(now time.Time) float64 {
 }
 
 type evidence struct {
+	effective        [2]float64
+	states           [2]int
 	loads            [2]int64
 	measured, loaded [2]time.Time
 	failure          [2]int
 	expired          [2]bool
 }
 type scheduler struct {
+	options     uint32
+	learners    [2]learner
+	decision    decision
+	ramp        int
+	accelerated [2]time.Time
+
 	applied              *settingsBalance
 	prior                evidence
 	association          uint64
@@ -159,7 +175,10 @@ func fraction(a, b float64) float64 {
 	return a / (a + b)
 }
 func (b *scheduler) reset(i int32, gen int64) {
+	b.accelerated[i] = time.Time{}
+	b.decision = decision{}
 	b.q[i] = quality{Generation: gen}
+	b.learners[i] = learner{}
 	b.both = false
 	b.valid = false
 	b.fast = 0
@@ -171,7 +190,9 @@ func (b *scheduler) configure(c settingsBalance) {
 	if b.cfg == c {
 		return
 	}
+	b.decision = decision{}
 	b.cfg = c
+	b.ramp = 0
 	b.returning = 0
 	b.credit = 0
 	b.fast = 0
@@ -185,6 +206,15 @@ func (b *scheduler) configure(c settingsBalance) {
 // evidence; asymmetric traffic alone cannot improve either channel's score.
 func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 	a, c := b.q[0], b.q[1]
+	if b.enabled(aware) {
+		for i, q := range []*quality{&a, &c} {
+			l := &b.learners[i]
+			if l.stableMean > 0 && l.State != unknown {
+				q.Mean = l.stableMean
+				q.Jitter = l.stableJitter
+			}
+		}
+	}
 	age := max(now.Sub(a.measured), now.Sub(c.measured)).Seconds()
 	probes := min(a.Count, c.Count) >= 2 && a.host == c.host && age < 120
 	rates := min(a.Samples, c.Samples) >= 3 && math.Abs(a.loaded.Sub(c.loaded).Seconds()) <= 3 && max(now.Sub(a.loaded), now.Sub(c.loaded)) <= 30*time.Second
@@ -217,6 +247,10 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 	}
 	metrics[3] = fraction(a.reliability(now), c.reliability(now))
 	metrics[4] = fraction(1+float64(load[1]), 1+float64(load[0]))
+	if b.enabled(learn) {
+		b.directional(&metrics)
+	}
+	b.decision.Metrics = metrics
 	var score, largest float64
 	b.reason = "equal"
 	for i, w := range coefficients[b.cfg.Preset] {
@@ -234,6 +268,7 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 			b.returning = 0
 		}
 		if b.both && available[0] != available[1] {
+			b.ramp = 0
 			b.returning = 1
 			if available[0] {
 				b.returning = -1
@@ -254,6 +289,16 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	current := evidence{loads: load}
 	evolving := false
 	for i, q := range b.q {
+		if b.enabled(learn) {
+			l := &b.learners[i]
+			current.effective[i] = l.Usage.Effective
+			current.states[i] = l.State
+			for _, r := range l.Rates {
+				if r.Count > 0 && r.Age <= 185 {
+					evolving = true
+				}
+			}
+		}
 		current.measured[i] = q.measured
 		current.loaded[i] = q.loaded
 		current.failure[i] = q.Failure
@@ -277,7 +322,8 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 			}
 		}
 	}
-	if !b.valid {
+	if !b.valid && !(b.enabled(gradual) && (b.returning != 0 || b.ramp != 0)) {
+		b.decision = decision{}
 		b.returning = 0
 		b.weight = 50
 		b.both = true
@@ -287,31 +333,71 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	if floor == 0 {
 		floor = 10
 	}
+	d := &b.decision
+	d.Limit = 10
+	d.Floor = floor
+	d.Recovery = false
+	penalty := b.penalty(1) - b.penalty(0)
+	d.Target = max(0, min(100, b.score+penalty))
+	target := max(floor, min(100-floor, d.Target))
+	d.FloorApplied = target != d.Target
 	if b.returning != 0 {
+		if b.enabled(gradual) {
+			b.ramp = b.returning
+		}
 		b.weight = floor
 		if b.returning < 0 {
 			b.weight = 100 - floor
 		}
 		b.returning = 0
 		b.both = true
+		d.Recovery = b.ramp != 0
+		d.Limited = true
 		return
 	}
 	if !b.both {
 		b.weight = 50
 	}
 	b.both = true
-	target := max(floor, min(100-floor, b.score))
 	delta := target - b.weight
-	if delta >= 3 || delta <= -3 {
-		b.weight += max(-10, min(10, delta))
+	if b.enabled(gradual) && penalty != 0 {
+		if penalty < 0 {
+			b.ramp = 1
+		} else {
+			b.ramp = -1
+		}
 	}
+	degraded := 0
+	if penalty > 0 {
+		degraded = 1
+	}
+	sample := b.learners[degraded].lastProbe
+	if b.enabled(fastDrop) && delta*penalty > 0 && sample.After(b.accelerated[degraded]) {
+		b.accelerated[degraded] = sample
+		d.Limit = 15
+		if absPenalty := math.Abs(float64(penalty)); absPenalty >= 30 {
+			d.Limit = 25
+		}
+	}
+	if b.enabled(gradual) && b.ramp != 0 && delta*b.ramp > 0 {
+		d.Limit = 5
+		d.Recovery = true
+	}
+	if delta >= 3 || delta <= -3 {
+		b.weight += max(-d.Limit, min(d.Limit, delta))
+	}
+	d.Limited = b.weight != target
+	if penalty == 0 && math.Abs(float64(target-b.weight)) < 3 {
+		b.ramp = 0
+	}
+
 }
 func (b *scheduler) share(load [2]int64) int {
 	switch b.cfg.Strategy {
 	case weighted:
 		return b.cfg.Wifi
 	case adaptive:
-		if b.valid {
+		if b.valid || b.ramp != 0 {
 			return b.weight
 		}
 	case latency:
@@ -347,6 +433,7 @@ func (b *scheduler) choose(next int, load [2]int64) int {
 }
 
 type channelView struct {
+	Monitor monitor
 	quality
 	Age, Weight, Score, Confidence int
 	AgeMillis                      int64
@@ -354,10 +441,13 @@ type channelView struct {
 	New                            int64
 }
 type balanceView struct {
-	association      uint64
-	Channels         [2]channelView
-	Reason           string
-	Strategy, Preset int
+	Decision                            decision
+	Closed, Cancelled, Retiring, Stalls int64
+	Saving                              bool
+	association                         uint64
+	Channels                            [2]channelView
+	Reason                              string
+	Strategy, Preset                    int
 }
 
 func (s *Signals) BalanceSnapshot() string {
@@ -408,15 +498,35 @@ func (g *group) refreshBalance(now time.Time) {
 		down, up := g.stats[i].down.Load(), g.stats[i].up.Load()
 		if dt := now.Sub(w.last).Seconds(); dt >= .9 {
 			if !w.last.IsZero() && live[i] {
-				if down > w.down || up > w.up {
+				var u usage
+				if l := g.ready[i]; l != nil {
+					u = l.sampleUsage(now)
+				}
+				delta := down - w.down + up - w.up
+				if delta >= 4096 || delta > 0 && !b.enabled(learn) {
 					b.traffic = now
 				}
-				b.q[i].observe(now, float64(down-w.down)*8e-6/dt, float64(up-w.up)*8e-6/dt, g.stats[i].active.Load())
+				rx, tx := float64(down-w.down)*8e-6/dt, float64(up-w.up)*8e-6/dt
+				active := g.stats[i].active.Load()
+				if b.options&learn != 0 {
+					b.learners[i].traffic(now, rx, tx, u)
+					if b.enabled(learn) {
+						active = u.Active
+					}
+				} else {
+					b.learners[i].Usage = u
+				}
+				b.q[i].observe(now, rx, tx, active)
 			}
 			w.last = now
 			w.down = down
 			w.up = up
 		}
+		if b.options&learn != 0 {
+			b.learners[i].analyse(now, b.q[i])
+		}
+		v.Closed += g.stats[i].closed.Load()
+		v.Stalls += g.stats[i].stalls.Load()
 		second := int(now.Sub(g.signals.start) / time.Second)
 		for w.index < second && w.index+60 >= second {
 			w.index++
@@ -431,6 +541,10 @@ func (g *group) refreshBalance(now time.Time) {
 		}
 	}
 	b.update(now, live, load)
+	v.Saving = now.Sub(b.traffic) > 60*time.Second && now.Sub(g.signals.start) > 60*time.Second
+	v.Decision = b.decision
+	v.Cancelled = g.signals.cancelled.Load()
+	v.Retiring = g.signals.retiring.Load()
 	v.Reason = b.reason
 	share := b.share(load)
 	pref := g.platform.Preferred()
@@ -460,6 +574,12 @@ func (g *group) refreshBalance(now time.Time) {
 	for i := range 2 {
 		c := &v.Channels[i]
 		c.quality = b.q[i]
+		c.Monitor = b.learners[i].monitor
+		c.Monitor.Usage.Leases = g.stats[i].leases.Load()
+		c.Monitor.Usage.Closing = g.stats[i].closing.Load()
+		if g.ready[i] == nil {
+			c.Monitor.Usage = usage{Leases: c.Monitor.Usage.Leases, Closing: c.Monitor.Usage.Closing}
+		}
 		c.RateAge = int(now.Sub(c.loaded).Seconds())
 		c.Age = -1
 		c.Score = -1

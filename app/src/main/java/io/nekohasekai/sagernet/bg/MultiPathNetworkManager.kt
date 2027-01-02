@@ -33,6 +33,92 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private val lifecycle = MultiPathRecovery(metrics.start) { event("phase $it") }
     private var applied: BalanceSettings? = null
     private val history = ProbeHistory()
+    private val minutes = List(2) { NetworkHistory() }
+    private val heaps = ArrayDeque<String>()
+    @Volatile private var lastResource = -60000L
+    private var lastReader = -10000L
+    private var lastTraffic = metrics.start
+    private var lastBalance = -1000L
+    @Volatile var coverage = emptyList<Int>()
+
+    private fun sampleResources() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastResource < 60000) return
+        lastResource = now
+        val r = runCatching { org.json.JSONObject(signal.resourceSnapshot()) }.getOrNull() ?: return
+        synchronized(this) {
+            while (heaps.size >= 1440) heaps.removeFirst()
+            heaps.addLast(listOf(now, r.getLong("Alloc"), r.getLong("InUse"), r.getInt("Routines"), r.getInt("FD")).joinToString(","))
+        }
+    }
+
+    private fun learn(now: Long, next: org.json.JSONObject) {
+        val channels = next.getJSONArray("Channels")
+        val prev = balanceView.optJSONArray("Channels")
+        if (prev != null && next.optBoolean("Saving") != balanceView.optBoolean("Saving"))
+            balanceEvent(if (next.optBoolean("Saving")) "saving" else "awake")
+        for (i in 0..1) {
+            val c = channels.getJSONObject(i)
+            val m = c.getJSONObject("Monitor")
+            val old = prev?.optJSONObject(i)?.optJSONObject("Monitor")
+            val state = m.getInt("State")
+            if (old != null) {
+                if (old.getInt("Direction") != m.getInt("Direction")) balanceEvent("direction$i")
+                if (m.getInt("Category") > maxOf(1,old.getInt("Category"))) balanceEvent("loaded$i")
+                if (m.getJSONArray("Counts").getInt(0) >= 3 && old.getJSONArray("Counts").getInt(0) < 3) balanceEvent("baseline$i")
+                if (state != old.getInt("State")) {
+                    val code = when (state) {
+                        3 -> "suspect"
+                        4 -> "confirmed"
+                        5 -> "severe"
+                        6 -> "healing"
+                        1 -> if (old.getInt("State") == 6) "healed" else null
+                        else -> null
+                    }
+                    if (code != null) balanceEvent("$code$i")
+                }
+                for (dir in 0..1) {
+                    fun reliable(o: org.json.JSONObject) = o.getJSONArray("Rates").getJSONObject(dir).getDouble("Confidence") >= .6
+                    if (reliable(old) != reliable(m)) balanceEvent("confidence$i")
+                }
+            }
+            if (applied?.history == true) {
+                val slot = slots[i]
+                val count = c.getInt("Count")
+                minutes[i].sample(now, Reading(slot.down, slot.up, slot.ready, metrics.failures[i],
+                    c.getInt("Weight").takeIf { applied?.strategy == Strategy.ADAPTIVE && slots.any { it.ready } },
+                    (state in 4..5).takeIf { state > 0 && slot.ready },
+                    c.getLong("Generation") to count, c.optDouble("Last").takeIf { count > 0 },
+                    c.optDouble("Jitter").takeIf { count > 1 }))
+            }
+        }
+    }
+
+    // Explicitly project only numeric counters. Never serialize the policy object.
+    private fun summary(): String {
+        val c = balanceView.optJSONArray("Channels") ?: return ""
+        val config = applied ?: return ""
+        val values = mutableListOf<Number>(config.strategy.ordinal, config.preset.ordinal, config.interval)
+        for (i in 0..1) {
+            val q = c.getJSONObject(i)
+            values.addAll(listOf(if (slots[i].ready) 1 else 0, if (q.optInt("Count") > 0) q.optDouble("Mean").toLong() else -1,
+                if (q.optInt("Count") > 1) q.optDouble("Jitter").toLong() else -1, q.optInt("Weight"),
+                metrics.failures[i], if (config.history) minutes[i].congestionMillis else -1))
+        }
+        return values.joinToString(",") + "," + lifecycle.values().split(',').takeLast(5).joinToString(",")
+    }
+
+    private fun resourceData(now: Long): String {
+        val channels = balanceView.optJSONArray("Channels")
+        val counts = listOf("TCP","UDP","Leases").map { key ->
+            if (channels == null) -1L else (0..1).sumOf { channels.getJSONObject(it).getJSONObject("Monitor").getJSONObject("Usage").getLong(key) }
+        }
+        val totals = listOf("Retiring","Closed","Cancelled","Stalls").map { balanceView.optLong(it,-1L) }
+        val pendingCount = lifecycle.values().split(',')[6].toLong()
+        return (listOf((now-metrics.start)/1000) + counts + pendingCount + totals + coverage + rule.mode.ordinal).joinToString(",") +
+            ";" + heaps.joinToString("|")
+    }
+
     private var balanceView = org.json.JSONObject()
     private val lastEvents = mutableMapOf<String, Long>()
     private var previousWeight = -1
@@ -69,6 +155,8 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (applied != null && value.strategy != applied?.strategy) balanceEvent("strategy")
         if (applied != null && value.strategy == Strategy.ADAPTIVE && value.preset != applied?.preset) balanceEvent("preset")
         if (value.strategy == Strategy.WEIGHTED) balanceEvent("manual")
+        signal.configureSmart(value.flags, value.preference)
+        if (!value.history) minutes.forEach { it.clear() }
         signal.configureBalance(value.strategy.ordinal, value.preset.ordinal, value.wifi, value.interval, value.minimum)
         balanceView = org.json.JSONObject()
         applied = value
@@ -79,6 +167,10 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     // Only aggregate numeric data and fixed reason codes cross the bridge.
     private fun updateBalance() {
+        val tick = SystemClock.elapsedRealtime()
+        val idle = tick-lastReader > 5000 && tick-lastTraffic > 60000 && balanceView.optBoolean("Saving")
+        if (tick - lastBalance < (if (idle) 3500 else 850) && balanceView.length() > 0) return
+        lastBalance = tick
         val next = org.json.JSONObject(signal.balanceSnapshot())
         val channels = next.optJSONArray("Channels") ?: return
         if (next.optInt("Strategy") != applied?.strategy?.ordinal || next.optInt("Preset") != applied?.preset?.ordinal) return
@@ -112,6 +204,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             balanceEvent("weight", " $previousWeight $weight " + next.optString("Reason"))
         }
         previousWeight = weight
+        learn(now, next)
         balanceView = next
     }
 
@@ -300,6 +393,7 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         scope.launch {
             while (isActive) {
                 try {
+                    sampleResources()
                     refreshPolicy()
                     synchronized(this@MultiPathNetworkManager) { if (!closed) { updateRecovery(); runCatching { updateBalance() } } }
                 } catch (e: Exception) {
@@ -461,8 +555,10 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
                 initGeneration[channel] = generation
                 event("phase init$channel")
             }
+            if (up-slot.up + down-slot.down >= 4096) lastTraffic = SystemClock.elapsedRealtime()
             slot.report(state, active, up, down, System.currentTimeMillis())
             if (ready != slot.ready) {
+                lastBalance = -1000L
                 if (!slot.ready || slot.reconnects > 0) balanceEvent(if (slot.ready) "recovered$channel" else "degraded$channel")
                 wake()
             }
@@ -473,7 +569,15 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             // The existing Go observers report once a second per channel.
             // Use one clock source, even if the two reports are out of phase.
             if (state == "stats" && channel == slots.indices.firstOrNull { this.generation(it) > 0 }) {
-                metrics.sample(SystemClock.elapsedRealtime(), counters())
+                val channels = balanceView.optJSONArray("Channels")
+                val weights = when {
+                    applied?.history != true || applied?.strategy != Strategy.ADAPTIVE -> emptyList()
+                    slots.count { it.ready } == 1 -> slots.map { if (it.ready) 100.0 else 0.0 }
+                    slots.all { it.ready } && channels != null && (0..1).all { channels.getJSONObject(it).optInt("Weight") in 1..99 } ->
+                        List(2) { channels.getJSONObject(it).getDouble("Weight") }
+                    else -> emptyList()
+                }
+                metrics.sample(SystemClock.elapsedRealtime(), counters(), weights)
             }
         }
     }
@@ -484,11 +588,29 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private fun counters() = slots.flatMap { listOf(it.up, it.down) }
 
     // One atomic snapshot. Send only new samples after the initial backfill.
-    @Synchronized
     fun dashboard(epoch: Long, after: Long, action: Int): String {
+        if (action in 10..13) {
+            val now = SystemClock.elapsedRealtime()
+            val snapshots = synchronized(this) { minutes.map { it.snapshot(now, listOf(1,6,12,24)[action-10]) } }
+            return "$now;" + snapshots.joinToString(";") { it() }
+        }
+        return currentDashboard(epoch, after, action)
+    }
+
+    @Synchronized
+    private fun currentDashboard(epoch: Long, after: Long, action: Int): String {
         val now = SystemClock.elapsedRealtime()
+
+        if (action == 20) return resourceData(now)
+        if (action == 21) return summary()
         if (epoch == metrics.epoch) {
-            if (action == 1) metrics.reset(now, counters())
+            if (action == 1) {
+                metrics.reset(now, counters())
+                minutes.forEach { it.clear() }
+                history.clear()
+                heaps.clear()
+                lastResource = -60000L
+            }
             if (action == 2) events.clear()
         }
         val header = listOf(metrics.start, metrics.epoch, now, metrics.peaks[0], metrics.peaks[1],
@@ -502,12 +624,13 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
             fields.joinToString(",") + ",${slot.ready},${slot.generation},${metrics.uptime(i, now)},${metrics.failures[i]}"
         }
         if (after < 0) return listOf(header, channels[0], channels[1], "", "").joinToString(";")
+        lastReader = now
         val policy = org.json.JSONObject().put("timing", lifecycle.values()).put("name",rule.name).put("default",rule.default)
             .put("route",rule.route.name).put("mode",rule.mode.name).put("prefer",plan.prefer)
             .put("wifi",plan.wifi).put("mobile",plan.mobile).put("main",mainName).put("custom",wifiName)
             .put("missing",route == "blocked" && !pending).put("permission",!identity.known)
             .put("hot",rule.hot).put("pending",pending)
-            .put("balance", balanceView).put("probes", history.encode()).toString()
+            .put("history", applied?.history == true).put("learning", ((applied?.flags ?: 0) and 1) != 0).put("balance", balanceView).put("probes", history.encode()).toString()
         val points = metrics.history.asReversed().asSequence().takeWhile { epoch != metrics.epoch || it.time > after }
             .toList().asReversed()
             .joinToString("|") { it.encode() }

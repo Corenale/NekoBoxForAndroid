@@ -29,7 +29,10 @@ type Platform interface {
 
 var unavailable = errors.New("no validated VPN channel")
 
-type counters struct{ active, up, down atomic.Int64 }
+type counters struct {
+	lifetime
+	active, up, down atomic.Int64
+}
 type link struct {
 	opening    int64 // group.mu
 	ctx        context.Context
@@ -73,6 +76,7 @@ func (l *link) stop() {
 }
 
 type lease struct {
+	activity
 	l       *link
 	socket  io.Closer
 	logical bool
@@ -89,6 +93,8 @@ func (l *link) track(socket io.Closer, logical bool) (*lease, error) {
 	}
 	c := &lease{l: l, socket: socket, logical: logical}
 	l.live[c] = struct{}{}
+	l.stats.leases.Add(1)
+	c.last = time.Now()
 	if logical {
 		l.stats.active.Add(1)
 	}
@@ -104,7 +110,11 @@ func (c *lease) Close() error {
 		if c.logical {
 			c.l.stats.active.Add(-1)
 		}
+		c.l.stats.closing.Add(1)
 		c.err = c.socket.Close()
+		c.l.stats.closing.Add(-1)
+		c.l.stats.closed.Add(1)
+		c.l.stats.leases.Add(-1)
 	})
 	return c.err
 }
@@ -120,13 +130,19 @@ func (c *stream) Read(p []byte) (int, error) {
 	n, e := c.Conn.Read(p)
 	if c.owner.logical {
 		c.owner.l.stats.down.Add(int64(n))
+		c.owner.bytes.Add(int64(n))
 	}
 	return n, e
 }
 func (c *stream) Write(p []byte) (int, error) {
+	if c.owner.logical {
+		c.owner.writers.Add(1)
+	}
 	n, e := c.Conn.Write(p)
 	if c.owner.logical {
+		c.owner.writers.Add(-1)
 		c.owner.l.stats.up.Add(int64(n))
+		c.owner.bytes.Add(int64(n))
 	}
 	return n, e
 }
@@ -141,11 +157,15 @@ func (c *packets) Close() error  { return c.owner.Close() }
 func (c *packets) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, a, e := c.PacketConn.ReadFrom(p)
 	c.owner.l.stats.down.Add(int64(n))
+	c.owner.bytes.Add(int64(n))
 	return n, a, e
 }
 func (c *packets) WriteTo(p []byte, a net.Addr) (int, error) {
+	c.owner.writers.Add(1)
 	n, e := c.PacketConn.WriteTo(p, a)
+	c.owner.writers.Add(-1)
 	c.owner.l.stats.up.Add(int64(n))
+	c.owner.bytes.Add(int64(n))
 	return n, e
 }
 
@@ -215,6 +235,11 @@ func (g *group) pickLocked(reserve bool) (*link, error) {
 func openSession[T io.Closer](g *group, ctx context.Context, dial func(context.Context, adapter.Outbound) (T, error)) (T, *lease, error) {
 	var zero T
 	var previous *link
+	defer func() {
+		if g.signals != nil && ctx.Err() != nil {
+			g.signals.cancelled.Add(1)
+		}
+	}()
 	for range 2 {
 		var l *link
 		var err error
@@ -275,6 +300,7 @@ func (g *group) DialContext(ctx context.Context, network string, d M.Socksaddr) 
 	if e != nil {
 		return nil, e
 	}
+	o.udp.Store(network == "udp" || network == "udp4" || network == "udp6")
 	return &stream{c, o}, nil
 }
 func (g *group) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
@@ -282,6 +308,7 @@ func (g *group) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn
 	if e != nil {
 		return nil, e
 	}
+	o.udp.Store(true)
 	return &packets{c, o}, nil
 }
 func (g *group) Start(stage adapter.StartStage, scope *adapter.Scope) error {
@@ -326,8 +353,10 @@ func (g *group) watch(ctx context.Context, id int32) {
 		g.balance.reset(id, 0)
 		g.syncReadyLocked()
 		g.mu.Unlock()
+		g.signals.retiring.Add(1)
 		current.stop()
 		<-done
+		g.signals.retiring.Add(-1)
 		current = nil
 		if router := service.FromContext[adapter.DNSRouter](ctx); router != nil {
 			router.ClearCache()

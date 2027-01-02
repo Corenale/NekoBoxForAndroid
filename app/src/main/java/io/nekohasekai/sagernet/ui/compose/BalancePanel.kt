@@ -21,7 +21,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Choices(options: List<String>, selected: Int, change: (Int) -> Unit) {
+internal fun Choices(options: List<String>, selected: Int, change: (Int) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEachIndexed { i, label ->
             FilterChip(i == selected, { change(i) }, { Text(label) })
@@ -51,6 +51,23 @@ internal fun BalanceEditor(value: BalanceSettings?, global: Boolean, update: (Ba
                 update(c.copy(preset = Preset.entries[it]))
             }
             if (global) {
+                var advanced by rememberSaveable { mutableStateOf(false) }
+                TextButton({ advanced = !advanced }) { Text(stringResource(R.string.sm_advanced)) }
+                if (advanced) {
+                    Text(stringResource(R.string.sm_legacy))
+                    stringArrayResource(R.array.sm_options).forEachIndexed { i, label ->
+                        if (i == 0 || i == 4 || c.flags and 1 != 0 && (i != 2 || c.flags and 2 != 0)) {
+                            FilterChip(if (i == 4) c.history else c.flags and (1 shl i) != 0, {
+                                update(if (i == 4) c.copy(history = !c.history) else c.copy(flags = c.flags xor (1 shl i)))
+                            }, { Text(label) })
+                        }
+                    }
+                    if (c.flags and 1 != 0) {
+                        Text(stringResource(R.string.sm_pref))
+                        Choices(stringArrayResource(R.array.sm_prefs).toList(), c.preference) { update(c.copy(preference = it)) }
+                    }
+                    TextButton({ update(c.copy(flags = 15, preference = 0, history = true)) }) { Text(stringResource(R.string.mb_reset)) }
+                }
                 Text(stringResource(R.string.mb_floor) + " · ${c.minimum}%")
                 Slider(c.minimum.toFloat(), { update(c.copy(minimum = it.roundToInt())) }, valueRange = 1f..49f, steps = 47)
             }
@@ -92,7 +109,20 @@ internal fun balanceLabel(code: String) = when (code) {
     "excluded" -> R.string.mb_excluded
     "degraded0", "degraded1" -> R.string.mb_degraded
     "recovered0", "recovered1" -> R.string.mb_recovered
-    else -> R.string.mb_invalid
+    else -> when (code.trimEnd('0','1')) {
+        "saving" -> R.string.sm_saving
+        "awake" -> R.string.sm_awake
+        "direction" -> R.string.sm_direction
+        "loaded" -> R.string.sm_loaded_event
+        "baseline" -> R.string.sm_baseline
+        "suspect" -> R.string.sm_suspect
+        "confirmed" -> R.string.sm_confirmed
+        "severe" -> R.string.sm_severe
+        "healing" -> R.string.sm_healing
+        "healed" -> R.string.sm_healed
+        "confidence" -> R.string.sm_confidence
+        else -> R.string.mb_invalid
+    }
 }
 
 @Composable
@@ -120,6 +150,7 @@ internal fun BalancePanel(policy: JSONObject) {
         Text(stringResource(R.string.mb_new) + " · " + if (a+c == 0L) "—" else
             "Wi-Fi ${mpShare(a,a+c).roundToInt()}% ($a) · " + stringResource(R.string.mp_mobile) + " ${100-mpShare(a,a+c).roundToInt()}% ($c)")
         Text(stringResource(reasonLabel(b.optString("Reason"))))
+        if (strategy == 1 && w+m == 100) WhyWeights(b, w)
         Text(stringResource(R.string.mb_note), style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -136,8 +167,9 @@ internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disab
     val ms = stringResource(R.string.mb_ms)
     fun time(key: String, min: Int = 1) = if (n < min) none else number(key) + " " + ms
     Text(labels[0] + " · " + time("Last") + "   " + labels[1] + " · " + time("Jitter", 2))
-    Text(labels[2] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + q.getInt("Weight") + "%")
+    Text(stringArrayResource(R.array.sm_detail)[15] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + q.getInt("Weight") + "%")
     Text(labels[4] + " · " + if (n == 0) none else stringResource(R.string.mr_seconds, q.getInt("Age")))
+    SmartDetails(policy, q, i, expanded, ready)
     if (!expanded) return
     Text(labels[5] + " · " + time("Mean"))
     Text(labels[6] + " · " + time("Min") + " / " + time("Max") + " ($n)")

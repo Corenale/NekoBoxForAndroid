@@ -166,9 +166,9 @@ internal fun BalancePanel(policy: JSONObject) {
 }
 
 @Composable
-internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disabled: Boolean, ready: Boolean) {
+internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disabled: Boolean, ready: Boolean, generation: Long) {
     val b = policy.optJSONObject("balance") ?: return
-    val q = b.optJSONArray("Channels")?.optJSONObject(i) ?: return
+    val q = channelMetrics(policy, i, generation) ?: return
     val n = q.optInt("Count")
     val score = q.optInt("Score",-1)
     val labels = stringArrayResource(R.array.mb_metrics)

@@ -383,7 +383,7 @@ private fun LinkCard(d: Dashboard, i: Int, units: Units) {
         Text(stringResource(R.string.mp_physical, stringResource(mpLabel(c.physical))))
         Text("↓ " + units.rate(d.rate(i*2+1)) + "   ↑ " + units.rate(d.rate(i*2)))
         Text(stringResource(R.string.mp_counts, f[1], units.bytes(c.up), units.bytes(c.down)))
-        BalanceDetails(policy, i, expanded, disabled, c.ready)
+        BalanceDetails(policy, i, expanded, disabled, c.ready, f[11].toLong())
         if (f[8] != "0") Text(stringResource(R.string.mp_wait, ((f[8].toLong()-System.currentTimeMillis()+999)/1000).coerceAtLeast(0)))
         if (expanded) {
             HorizontalDivider()

@@ -69,7 +69,7 @@ internal fun WhyWeights(b: JSONObject, wifi: Int) {
         return
     }
     val l = stringArrayResource(R.array.sm_decision)
-    Text(l[0] + " " + decision.getInt("Target") + "% · " + l[1] + " $wifi%")
+    Text(l[0] + " " + decision.optInt("Target") + "% · " + l[1] + " $wifi%")
     Text(l[2] + " " + decision.getInt("Floor") + "% · " + l[3] + " " + decision.getInt("Limit"))
     listOf("Recovery","FloorApplied","Limited").forEachIndexed { i, key -> if (decision.optBoolean(key)) Text(l[i+4]) }
     val factors = decision.optJSONArray("Metrics") ?: return
@@ -96,7 +96,7 @@ internal fun WhyWeights(b: JSONObject, wifi: Int) {
         if (change!=null && change.isFinite()) Text(detail[18]+" · "+"%+.2f".format(change))
     }
     val score = b.getJSONArray("Channels").getJSONObject(0).getInt("Score")
-    val appliedDelta = decision.getInt("Target") - score
+    val appliedDelta = decision.optInt("Target") - score
     if (appliedDelta != 0) Text(stringResource(R.string.sm_correction) + " " + "%+d".format(appliedDelta))
     if (decision.optDouble("Ratio") > 0) Text(l[13] + " · " + probeText(decision.getDouble("Ratio")*100) + "%")
 }
@@ -120,13 +120,7 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     d.getOrNull(m.optInt("Direction",-1))?.let { Text(it) }
     val samples = m.optJSONArray("Counts") ?: org.json.JSONArray()
     val count = samples.optInt(0)
-    val phase = when {
-        m.optBoolean("BaselineExpired") -> 3
-        count==0 -> 0
-        count<3 -> 1
-        m.optInt("State")==0 -> 4
-        else -> 2
-    }
+    val phase = baselinePhase(m)
     Text(stringArrayResource(R.array.rl_baseline)[phase]+" · "+extra[22]+" "+minOf(count,3)+"/3")
     val latency = m.optJSONArray("Latencies") ?: org.json.JSONArray()
     for (i in 0..3) {
@@ -135,10 +129,10 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     }
     val category = m.optInt("Category").coerceIn(0,4)
     Text(stringResource(R.string.sm_loaded) + " · " + stringArrayResource(R.array.sm_categories)[category])
-    if (category > 0 && m.has("Increase") && m.has("Relative")) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
+    if (category > 0 && m.optDouble("Increase").isFinite() && m.optDouble("Relative").isFinite()) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
     for (i in 0..1) {
         val r = m.optJSONArray("Rates")?.optJSONObject(i) ?: continue
-        val valid = r.optInt("Count") >= 5 && r.has("Confidence") && r.has("Age")
+        val valid = r.optInt("Count") >= 5 && r.optDouble("Confidence").isFinite() && r.optInt("Age",-1)>=0
         Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.optDouble("Typical")) + " / " + probeText(r.optDouble("Recent")))
         if (valid) Text(l[1]+" "+probeText(100*r.getDouble("Confidence"))+"% · "+l[2]+" "+r.getInt("Count")+" · "+l[3]+" "+r.getInt("Age"))
     }
@@ -152,7 +146,7 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     if (m.optInt("LastDegradation",-1) >= 0) Text(l[4]+" · "+m.getInt("LastDegradation"))
     val decision = decisionRates
     if (decision.optInt("Limit") > 0 && decision.has("Target") && q.optInt("Weight") in 1..99) {
-        val target = decision.getInt("Target").let { if (index == 0) it else 100-it }
+        val target = decision.optInt("Target").let { if (index == 0) it else 100-it }
         Text(l[17]+" · $target%")
         if (decision.optBoolean("Recovery")) Text(l[18]+" · "+abs(target-q.getInt("Weight")))
     }

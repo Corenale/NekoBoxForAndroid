@@ -42,15 +42,15 @@ func (g *group) syncBalanceLocked() {
 		if options&learn != b.options&learn {
 			b.learners = [2]learner{}
 		}
-		b.returning=0
-        b.options = options
+		b.returning = 0
+		b.options = options
 		b.last = time.Time{}
 		b.ramp = 0
 	}
 	if epoch := g.signals.association.Load(); epoch != b.association {
 		b.association = epoch
 		b.returning = 0
-        b.reset(0, b.q[0].Generation)
+		b.reset(0, b.q[0].Generation)
 		g.windows[0].last = time.Time{}
 	}
 	if c := g.signals.config.Load(); c != nil && b.applied != c {
@@ -178,9 +178,11 @@ func fraction(a, b float64) float64 {
 }
 func (b *scheduler) reset(i int32, gen int64) {
 	// A pending return survives replacement of the missing side only.
-    if b.returning != 1-2*int(i) { b.returning=0 }
-    b.ramp=0
-    b.accelerated[i] = time.Time{}
+	if b.returning != 1-2*int(i) {
+		b.returning = 0
+	}
+	b.ramp = 0
+	b.accelerated[i] = time.Time{}
 	b.decision = decision{}
 	b.q[i] = quality{Generation: gen}
 	b.learners[i] = learner{}
@@ -269,12 +271,12 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 }
 func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	if !available[0] || !available[1] {
-		b.ramp=0
-        b.decision=decision{}
-        if !available[0] && !available[1] {
+		b.ramp = 0
+		b.decision = decision{}
+		if !available[0] && !available[1] {
 			b.returning = 0
 		}
-		if (b.both || b.returning!=0) && available[0] != available[1] {
+		if (b.both || b.returning != 0) && available[0] != available[1] {
 			b.ramp = 0
 			b.returning = 1
 			if available[0] {

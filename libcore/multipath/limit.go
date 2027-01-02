@@ -22,11 +22,12 @@ type bucket struct {
 	last         time.Time
 }
 
+func burst(rate float64) float64 { return max(1024., min(65536., rate*.025)) }
 func (b *bucket) refill(now time.Time) {
 	if b.rate <= 0 {
 		return
 	}
-	b.tokens = min(max(1024., min(65536., b.rate*.025)), b.tokens+max(0., now.Sub(b.last).Seconds())*b.rate)
+	b.tokens = min(burst(b.rate), b.tokens+max(0., now.Sub(b.last).Seconds())*b.rate)
 	b.last = now
 }
 
@@ -40,6 +41,7 @@ type limiter struct {
 	buckets       [6]bucket
 	changed       chan struct{}
 	waiting, peak int
+	queue         [2][]*paceWaiter
 }
 
 func (r *limiter) notify() {
@@ -55,7 +57,12 @@ func (r *limiter) apply(now time.Time, rates [6]float64) {
 		rate := x * 125000
 		if b.rate != rate {
 			r.notify()
-			*b = bucket{rate: rate, last: now}
+			b.refill(now)
+			credit := min(b.tokens, burst(rate))
+			if rate == 0 {
+				credit = 0
+			}
+			*b = bucket{rate: rate, last: now, tokens: credit}
 		}
 		if rate > 0 {
 			mask |= 1 << i
@@ -94,6 +101,7 @@ func (s *Signals) ConfigureLimiter(raw string) {
 	r.controllers = [2][2]control{}
 	r.cfg = c
 	r.apply(time.Now(), c.Rates)
+	s.Notify()
 }
 
 // The limiter lock protects deadline changes and close notifications, including
@@ -131,6 +139,68 @@ func (c *lease) limited(d int) bool {
 	return c.logical && c.l.signals != nil && c.l.signals.limiter.mask.Load()&(1<<d|1<<(2+2*int(c.l.id)+d)) != 0
 }
 
+// FIFO within each link and direction. The oldest locally eligible head
+// has first claim on the shared bucket. A slow private bucket cannot
+// block the other link. Rotate after each burst of a large datagram.
+type paceWaiter struct {
+	index, remaining int
+	turn             chan struct{}
+}
+
+func (r *limiter) amount(d, idx, n int) float64 {
+	a := float64(n)
+	for _, i := range [2]int{d, idx} {
+		if rate := r.buckets[i].rate; rate > 0 {
+			a = min(a, math.Floor(burst(rate)))
+		}
+	}
+	return a
+}
+func (r *limiter) blocked(now time.Time, d, idx int, self *paceWaiter) bool {
+	var checkedOther bool
+	for _, w := range r.queue[d] {
+		if w == self {
+			break
+		}
+		if w.index == idx {
+			return true
+		}
+		if !checkedOther && r.buckets[d].rate > 0 {
+			checkedOther = true
+			other := &r.buckets[w.index]
+			other.refill(now)
+			if other.rate == 0 || other.tokens >= r.amount(d, w.index, w.remaining) {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (r *limiter) remove(d int, w *paceWaiter) {
+	q := r.queue[d]
+	for i, v := range q {
+		if v != w {
+			continue
+		}
+		copy(q[i:], q[i+1:])
+		q[len(q)-1] = nil
+		q = q[:len(q)-1]
+		r.queue[d] = q
+		r.waiting--
+		break
+	}
+	var seen [6]bool
+	for _, v := range q {
+		if !seen[v.index] {
+			seen[v.index] = true
+			select {
+			case v.turn <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
 // Acquire credit atomically from both buckets. Large datagrams accumulate
 // credit in bounded pieces but always issue a single socket operation.
 func (c *lease) paceBytes(d, n int) error {
@@ -138,7 +208,14 @@ func (c *lease) paceBytes(d, n int) error {
 	r := &s.limiter
 	idx := 2 + 2*int(c.l.id) + d
 	var timer *time.Timer
+	var queued *paceWaiter
+	var turn chan struct{}
 	defer func() {
+		if queued != nil {
+			r.mu.Lock()
+			r.remove(d, queued)
+			r.mu.Unlock()
+		}
 		if timer != nil {
 			timer.Stop()
 			r.mu.Lock()
@@ -174,30 +251,32 @@ func (c *lease) paceBytes(d, n int) error {
 			return os.ErrDeadlineExceeded
 		}
 		pair := [2]*bucket{&r.buckets[d], &r.buckets[idx]}
-		amount := float64(n)
+		amount := r.amount(d, idx, n)
 		for _, b := range pair {
-			if b.rate > 0 {
-				b.refill(now)
-				amount = min(amount, max(1024., min(65536., math.Floor(b.rate*.025))))
-			}
+			b.refill(now)
 		}
+		blocked := (pair[0].rate > 0 || pair[1].rate > 0) && r.blocked(now, d, idx, queued)
 		var wait float64
 		for _, b := range pair {
 			if b.rate > 0 {
 				wait = max(wait, (amount-b.tokens)/b.rate)
 			}
 		}
-		if wait <= 0 {
+		if !blocked && wait <= 0 {
 			for _, b := range pair {
 				if b.rate > 0 {
 					b.tokens -= amount
 				}
 			}
+			if queued != nil {
+				r.remove(d, queued)
+				queued = nil
+			}
 			r.mu.Unlock()
 			n -= int(amount)
 			continue
 		}
-		if r.waiting >= pendingLimit {
+		if queued == nil && r.waiting >= pendingLimit {
 			r.mu.Unlock()
 			return queueFull
 		}
@@ -217,30 +296,42 @@ func (c *lease) paceBytes(d, n int) error {
 			c.pace.wake = make(chan struct{})
 		}
 		changed, wake := r.changed, c.pace.wake
-		r.waiting++
-		r.peak = max(r.peak, r.waiting)
+		if queued == nil {
+			if turn == nil {
+				turn = make(chan struct{}, 1)
+			}
+			queued = &paceWaiter{idx, n, turn}
+			r.queue[d] = append(r.queue[d], queued)
+			r.waiting++
+			r.peak = max(r.peak, r.waiting)
+		}
 		r.mu.Unlock()
 		delay := max(time.Millisecond, time.Duration(wait*1e9))
 		if !deadline.IsZero() {
 			delay = min(delay, deadline.Sub(now))
 		}
-		if timer == nil {
-			timer = time.NewTimer(delay)
-		} else {
-			timer.Reset(delay)
+		var tick <-chan time.Time
+		if !blocked || !deadline.IsZero() {
+			if blocked {
+				delay = deadline.Sub(now)
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+			} else {
+				timer.Reset(delay)
+			}
+			tick = timer.C
 		}
 		select {
-		case <-timer.C:
+		case <-tick:
+		case <-turn:
 		case <-changed:
 		case <-wake:
 		case <-c.l.ctx.Done():
 		case <-s.stopped:
 		}
-		r.mu.Lock()
-		r.waiting--
-		r.mu.Unlock()
 	}
-	if timer != nil && c.l.platform != nil && c.l.platform.Generation(c.l.id) != c.l.generation {
+	if turn != nil && c.l.platform != nil && c.l.platform.Generation(c.l.id) != c.l.generation {
 		return unavailable
 	}
 	return nil

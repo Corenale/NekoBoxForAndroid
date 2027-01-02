@@ -80,7 +80,7 @@ func (l *link) stop() {
 type lease struct {
 	pace       *paceState
 	paceClosed bool
-	writeOrder sync.Mutex
+	writeOrder chan struct{}
 	activity
 	l       *link
 	socket  io.Closer
@@ -101,6 +101,7 @@ func (l *link) track(socket io.Closer, logical bool) (*lease, error) {
 	l.stats.leases.Add(1)
 	c.last = time.Now()
 	if logical {
+		c.writeOrder = make(chan struct{}, 1)
 		l.stats.active.Add(1)
 	}
 	l.mu.Unlock()
@@ -132,32 +133,36 @@ type stream struct {
 
 func (c *stream) Upstream() any { return c.Conn }
 func (c *stream) Close() error  { return c.owner.Close() }
-func (c *stream) Read(p []byte) (int, error) {
-	n, e := c.Conn.Read(p)
-	if n > 0 && c.owner.limited(0) {
-		if err := c.owner.paceBytes(0, n); err != nil {
-			if e != nil {
-				return n, e
+
+// Once the underlying socket has returned data, the caller owns it even
+// if the pacing wait fails. Preserve the original error and UDP address.
+func (o *lease) received(n int, err error) error {
+	if n > 0 && o.logical {
+		o.l.stats.down.Add(int64(n))
+		o.bytes.Add(int64(n))
+		if o.limited(0) {
+			if paceErr := o.paceBytes(0, n); err == nil {
+				return paceErr
 			}
-			if errors.Is(err, context.Canceled) || err == unavailable || err == net.ErrClosed {
-				return 0, err
-			}
-			return n, err
 		}
 	}
-	if c.owner.logical {
-		c.owner.l.stats.down.Add(int64(n))
-		c.owner.bytes.Add(int64(n))
-	}
-	return n, e
+	return err
+}
+func (c *stream) Read(p []byte) (int, error) {
+	n, e := c.Conn.Read(p)
+	return n, c.owner.received(n, e)
 }
 func (c *stream) Write(p []byte) (int, error) {
+	// Serialize whole application writes before observing the current mode.
+	// The physical transport never splits writes or uses the limiter.
+	if !c.owner.logical {
+		return c.write(p)
+	}
+	c.owner.writeOrder <- struct{}{}
+	defer func() { <-c.owner.writeOrder }()
 	if !c.owner.limited(1) {
 		return c.write(p)
 	}
-	// Preserve the order of chunks belonging to one application Write.
-	c.owner.writeOrder.Lock()
-	defer c.owner.writeOrder.Unlock()
 	total := 0
 	for len(p) > 0 {
 		size := len(p)
@@ -201,14 +206,7 @@ func (c *packets) Upstream() any { return c.PacketConn }
 func (c *packets) Close() error  { return c.owner.Close() }
 func (c *packets) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, a, e := c.PacketConn.ReadFrom(p)
-	if n > 0 && c.owner.limited(0) {
-		if err := c.owner.paceBytes(0, n); err != nil {
-			return 0, nil, err
-		}
-	}
-	c.owner.l.stats.down.Add(int64(n))
-	c.owner.bytes.Add(int64(n))
-	return n, a, e
+	return n, a, c.owner.received(n, e)
 }
 func (c *packets) WriteTo(p []byte, a net.Addr) (int, error) {
 	if c.owner.limited(1) {

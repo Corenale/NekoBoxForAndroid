@@ -477,6 +477,13 @@ func (s *Signals) BalanceSnapshot() string {
 		return "{}"
 	}
 	copy := *v
+	if copy.Limiter != nil {
+		s.limiter.mu.Lock()
+		if s.limiter.cfg.Mode == 0 {
+			copy.Limiter = nil
+		}
+		s.limiter.mu.Unlock()
+	}
 	for i := range copy.Channels {
 		c := &copy.Channels[i]
 		if c.Count > 0 {

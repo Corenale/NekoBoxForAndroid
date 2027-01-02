@@ -161,6 +161,9 @@ func (r *limiter) refresh(now time.Time, b *scheduler, live [2]bool) *limitView 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.cfg.Mode == 0 {
+		for i := range b.learners {
+			b.learners[i].bound = [2]bool{}
+		}
 		return nil
 	}
 	v := &limitView{Mode: r.cfg.Mode, Preset: r.cfg.Preset, Configured: r.cfg.Rates, Waiting: r.waiting, Peak: r.peak}

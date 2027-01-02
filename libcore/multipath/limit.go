@@ -32,6 +32,8 @@ func (b *bucket) refill(now time.Time) {
 
 type limiter struct {
 	controllers   [2][2]control
+	spare         []*time.Timer
+	chunk         [2]atomic.Int32
 	mask          atomic.Uint32
 	mu            sync.Mutex
 	cfg           limitConfig
@@ -58,6 +60,15 @@ func (r *limiter) apply(now time.Time, rates [6]float64) {
 		if rate > 0 {
 			mask |= 1 << i
 		}
+	}
+	for i := range 2 {
+		n := 16384
+		for _, rate := range []float64{rates[1], rates[3+i*2]} {
+			if rate > 0 {
+				n = min(n, max(256, int(rate*125000*.025)))
+			}
+		}
+		r.chunk[i].Store(int32(n))
 	}
 	r.mask.Store(mask)
 }
@@ -90,7 +101,6 @@ func (s *Signals) ConfigureLimiter(raw string) {
 type paceState struct {
 	deadlines [2]time.Time
 	wake      chan struct{}
-	closed    bool
 }
 
 func (c *lease) interrupt(d int, t time.Time) {
@@ -100,15 +110,18 @@ func (c *lease) interrupt(d int, t time.Time) {
 	r := &c.l.signals.limiter
 	r.mu.Lock()
 	if d == -2 {
-		c.pace.closed = true
+		c.paceClosed = true
 	} else {
 		for i := range 2 {
 			if d == -1 || i == d {
+				if c.pace == nil {
+					c.pace = &paceState{}
+				}
 				c.pace.deadlines[i] = t
 			}
 		}
 	}
-	if c.pace.wake != nil {
+	if c.pace != nil && c.pace.wake != nil {
 		close(c.pace.wake)
 		c.pace.wake = nil
 	}
@@ -128,13 +141,21 @@ func (c *lease) paceBytes(d, n int) error {
 	defer func() {
 		if timer != nil {
 			timer.Stop()
+			r.mu.Lock()
+			if len(r.spare) < pendingLimit {
+				r.spare = append(r.spare, timer)
+			}
+			r.mu.Unlock()
 		}
 	}()
 	for n > 0 {
 		r.mu.Lock()
 		now := time.Now()
-		deadline := c.pace.deadlines[d]
-		if c.pace.closed {
+		var deadline time.Time
+		if c.pace != nil {
+			deadline = c.pace.deadlines[d]
+		}
+		if c.paceClosed {
 			r.mu.Unlock()
 			return net.ErrClosed
 		}
@@ -182,6 +203,15 @@ func (c *lease) paceBytes(d, n int) error {
 		}
 		if r.changed == nil {
 			r.changed = make(chan struct{})
+		}
+		if timer == nil && len(r.spare) > 0 {
+			last := len(r.spare) - 1
+			timer = r.spare[last]
+			r.spare[last] = nil
+			r.spare = r.spare[:last]
+		}
+		if c.pace == nil {
+			c.pace = &paceState{}
 		}
 		if c.pace.wake == nil {
 			c.pace.wake = make(chan struct{})

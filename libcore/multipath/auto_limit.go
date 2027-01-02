@@ -61,6 +61,9 @@ func (c *control) update(now time.Time, cfg limitConfig, i, d int, l *learner, q
 		}
 		c.set(now, x, 1)
 		c.State = 1
+		if x == 0 {
+			c.State = 0
+		}
 	} else if cfg.Mode == 2 && cfg.Directions[d] {
 		c.adapt(now, cfg.Preset, d, l, q, live)
 	}
@@ -167,6 +170,7 @@ func (r *limiter) refresh(now time.Time, b *scheduler, live [2]bool) *limitView 
 			c := &r.controllers[i][d]
 			c.update(now, r.cfg, i, d, &b.learners[i], b.q[i], live[i] && b.options&learn != 0)
 			v.Channels[i][d] = c.rateView
+			b.learners[i].bound[d] = c.Bound
 			if r.cfg.Mode == 2 {
 				rates[2+i*2+d] = c.Applied
 			}

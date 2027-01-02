@@ -78,7 +78,9 @@ func (l *link) stop() {
 }
 
 type lease struct {
-	pace paceState
+	pace       *paceState
+	paceClosed bool
+	writeOrder sync.Mutex
 	activity
 	l       *link
 	socket  io.Closer
@@ -134,6 +136,12 @@ func (c *stream) Read(p []byte) (int, error) {
 	n, e := c.Conn.Read(p)
 	if n > 0 && c.owner.limited(0) {
 		if err := c.owner.paceBytes(0, n); err != nil {
+			if e != nil {
+				return n, e
+			}
+			if errors.Is(err, context.Canceled) || err == unavailable || err == net.ErrClosed {
+				return 0, err
+			}
 			return n, err
 		}
 	}
@@ -147,11 +155,14 @@ func (c *stream) Write(p []byte) (int, error) {
 	if !c.owner.limited(1) {
 		return c.write(p)
 	}
+	// Preserve the order of chunks belonging to one application Write.
+	c.owner.writeOrder.Lock()
+	defer c.owner.writeOrder.Unlock()
 	total := 0
 	for len(p) > 0 {
 		size := len(p)
 		if !c.owner.udp.Load() {
-			size = min(16384, size)
+			size = min(max(256, int(c.owner.l.signals.limiter.chunk[c.owner.l.id].Load())), size)
 		}
 		if e := c.owner.paceBytes(1, size); e != nil {
 			return total, e

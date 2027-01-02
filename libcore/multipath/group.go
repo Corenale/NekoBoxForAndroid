@@ -34,6 +34,8 @@ type counters struct {
 	active, up, down atomic.Int64
 }
 type link struct {
+	signals    *Signals
+	platform   Platform
 	opening    int64 // group.mu
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -76,6 +78,7 @@ func (l *link) stop() {
 }
 
 type lease struct {
+	pace paceState
 	activity
 	l       *link
 	socket  io.Closer
@@ -103,6 +106,7 @@ func (l *link) track(socket io.Closer, logical bool) (*lease, error) {
 }
 func (c *lease) Close() error {
 	c.once.Do(func() {
+		c.interrupt(-2, time.Time{})
 		c.l.mu.Lock()
 		// stop detaches the map under the same lock before iterating it.
 		delete(c.l.live, c)
@@ -128,6 +132,11 @@ func (c *stream) Upstream() any { return c.Conn }
 func (c *stream) Close() error  { return c.owner.Close() }
 func (c *stream) Read(p []byte) (int, error) {
 	n, e := c.Conn.Read(p)
+	if n > 0 && c.owner.limited(0) {
+		if err := c.owner.paceBytes(0, n); err != nil {
+			return n, err
+		}
+	}
 	if c.owner.logical {
 		c.owner.l.stats.down.Add(int64(n))
 		c.owner.bytes.Add(int64(n))
@@ -135,6 +144,31 @@ func (c *stream) Read(p []byte) (int, error) {
 	return n, e
 }
 func (c *stream) Write(p []byte) (int, error) {
+	if !c.owner.limited(1) {
+		return c.write(p)
+	}
+	total := 0
+	for len(p) > 0 {
+		size := len(p)
+		if !c.owner.udp.Load() {
+			size = min(16384, size)
+		}
+		if e := c.owner.paceBytes(1, size); e != nil {
+			return total, e
+		}
+		n, e := c.write(p[:size])
+		total += n
+		if e != nil {
+			return total, e
+		}
+		if n != size {
+			return total, io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return total, nil
+}
+func (c *stream) write(p []byte) (int, error) {
 	if c.owner.logical {
 		c.owner.writers.Add(1)
 	}
@@ -156,11 +190,21 @@ func (c *packets) Upstream() any { return c.PacketConn }
 func (c *packets) Close() error  { return c.owner.Close() }
 func (c *packets) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, a, e := c.PacketConn.ReadFrom(p)
+	if n > 0 && c.owner.limited(0) {
+		if err := c.owner.paceBytes(0, n); err != nil {
+			return 0, nil, err
+		}
+	}
 	c.owner.l.stats.down.Add(int64(n))
 	c.owner.bytes.Add(int64(n))
 	return n, a, e
 }
 func (c *packets) WriteTo(p []byte, a net.Addr) (int, error) {
+	if c.owner.limited(1) {
+		if e := c.owner.paceBytes(1, len(p)); e != nil {
+			return 0, e
+		}
+	}
 	c.owner.writers.Add(1)
 	n, e := c.PacketConn.WriteTo(p, a)
 	c.owner.writers.Add(-1)
@@ -382,6 +426,7 @@ func (g *group) watch(ctx context.Context, id int32) {
 			w.last = time.Now()
 			g.mu.Unlock()
 			current = newLink(context.WithValue(ctx, bootstrapKey{}, true), id, gen, &g.stats[id])
+			current.signals, current.platform = g.signals, g.platform
 			done = make(chan struct{})
 			go g.run(current, done)
 		}
@@ -500,3 +545,51 @@ func (g *group) run(l *link, done chan struct{}) {
 }
 
 func (g *group) isReady(l *link) bool { g.mu.Lock(); defer g.mu.Unlock(); return g.ready[l.id] == l }
+
+func (c *stream) SetDeadline(t time.Time) error {
+	err := c.Conn.SetDeadline(t)
+	if err == nil {
+		c.owner.interrupt(-1, t)
+	}
+	return err
+}
+
+func (c *stream) SetReadDeadline(t time.Time) error {
+	err := c.Conn.SetReadDeadline(t)
+	if err == nil {
+		c.owner.interrupt(0, t)
+	}
+	return err
+}
+
+func (c *stream) SetWriteDeadline(t time.Time) error {
+	err := c.Conn.SetWriteDeadline(t)
+	if err == nil {
+		c.owner.interrupt(1, t)
+	}
+	return err
+}
+
+func (c *packets) SetDeadline(t time.Time) error {
+	err := c.PacketConn.SetDeadline(t)
+	if err == nil {
+		c.owner.interrupt(-1, t)
+	}
+	return err
+}
+
+func (c *packets) SetReadDeadline(t time.Time) error {
+	err := c.PacketConn.SetReadDeadline(t)
+	if err == nil {
+		c.owner.interrupt(0, t)
+	}
+	return err
+}
+
+func (c *packets) SetWriteDeadline(t time.Time) error {
+	err := c.PacketConn.SetWriteDeadline(t)
+	if err == nil {
+		c.owner.interrupt(1, t)
+	}
+	return err
+}

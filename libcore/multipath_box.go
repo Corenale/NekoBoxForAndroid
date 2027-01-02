@@ -55,3 +55,5 @@ func (s *MultiPathSignal) ResourceSnapshot() string { return s.inner.ResourceSna
 func (s *MultiPathSignal) ConfigureSmart(flags, preference int32) {
 	s.inner.ConfigureSmart(flags, preference)
 }
+
+func (s *MultiPathSignal) ConfigureLimiter(raw string) { s.inner.ConfigureLimiter(raw) }

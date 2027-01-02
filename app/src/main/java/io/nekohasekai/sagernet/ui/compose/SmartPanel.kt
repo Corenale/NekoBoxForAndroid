@@ -60,6 +60,7 @@ internal fun IdentityHelp() {
 @Composable
 internal fun WhyWeights(b: JSONObject, wifi: Int) {
     val decision = b.optJSONObject("Decision") ?: return
+    if (!decision.has("Floor") || !decision.has("Target")) return
     var show by rememberSaveable { mutableStateOf(false) }
     TextButton({ show = !show }) { Text(stringResource(R.string.sm_why)) }
     if (!show) return
@@ -89,32 +90,32 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     val m = q.optJSONObject("Monitor") ?: return
     val b = policy.getJSONObject("balance")
     val adaptive = b.optInt("Strategy") == 1 && policy.optBoolean("learning")
-    if (adaptive && ready) Text(stringArrayResource(R.array.sm_states)[m.getInt("State")])
+    if (adaptive && ready) Text(stringArrayResource(R.array.sm_states)[m.optInt("State").coerceIn(0,6)])
     if (!expanded || !ready) return
     val l = stringArrayResource(R.array.sm_detail)
-    val u = m.getJSONObject("Usage")
+    val u = m.optJSONObject("Usage") ?: JSONObject()
     listOf("Open","Opening","Active","Idle","LongIdle","Closing","Stalled","Effective","RecentBytes").forEachIndexed { i,k ->
-        Text(l[i+5] + " · " + if (k == "Effective") probeText(u.getDouble(k)) else u.getLong(k).toString())
+        Text(l[i+5] + " · " + if (k == "Effective") probeText(u.optDouble(k)) else u.optString(k,"—"))
     }
     if (!adaptive) return
     val d = stringArrayResource(R.array.sm_directions)
-    Text(d[m.getInt("Direction")])
-    val samples = m.getJSONArray("Counts")
-    val latency = m.getJSONArray("Latencies")
+    d.getOrNull(m.optInt("Direction",-1))?.let { Text(it) }
+    val samples = m.optJSONArray("Counts") ?: org.json.JSONArray()
+    val latency = m.optJSONArray("Latencies") ?: org.json.JSONArray()
     for (i in 0..3) {
         val label = if (i == 0) l[14] else l[16] + " · " + d[i]
-        Text(label + " · " + if (samples.getInt(i) < (if (i == 0) 3 else 2)) "—" else probeText(latency.getDouble(i)))
+        Text(label + " · " + if (samples.optInt(i) < (if (i == 0) 3 else 2)) "—" else probeText(latency.optDouble(i)))
     }
-    val category = m.getInt("Category")
+    val category = m.optInt("Category").coerceIn(0,4)
     Text(stringResource(R.string.sm_loaded) + " · " + stringArrayResource(R.array.sm_categories)[category])
-    if (category > 0) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
+    if (category > 0 && m.has("Increase") && m.has("Relative")) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
     for (i in 0..1) {
-        val r = m.getJSONArray("Rates").getJSONObject(i)
-        val valid = r.getInt("Count") >= 5
-        Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.getDouble("Typical")) + " / " + probeText(r.getDouble("Recent")))
+        val r = m.optJSONArray("Rates")?.optJSONObject(i) ?: continue
+        val valid = r.optInt("Count") >= 5 && r.has("Confidence") && r.has("Age")
+        Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.optDouble("Typical")) + " / " + probeText(r.optDouble("Recent")))
         if (valid) Text(l[1]+" "+probeText(100*r.getDouble("Confidence"))+"% · "+l[2]+" "+r.getInt("Count")+" · "+l[3]+" "+r.getInt("Age"))
     }
-    val decisionRates = b.getJSONObject("Decision")
+    val decisionRates = b.optJSONObject("Decision") ?: return
     if (q.optInt("Score",-1) >= 0 && decisionRates.optDouble("Ratio",0.0)>0) {
         listOf("Download","Upload").forEachIndexed { i, key ->
             val part = decisionRates.optDouble(key,-1.0)
@@ -122,8 +123,8 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
         }
     }
     if (m.optInt("LastDegradation",-1) >= 0) Text(l[4]+" · "+m.getInt("LastDegradation"))
-    val decision = b.getJSONObject("Decision")
-    if (decision.optInt("Limit") > 0 && q.getInt("Weight") in 1..99) {
+    val decision = decisionRates
+    if (decision.optInt("Limit") > 0 && decision.has("Target") && q.optInt("Weight") in 1..99) {
         val target = decision.getInt("Target").let { if (index == 0) it else 100-it }
         Text(l[17]+" · $target%")
         if (decision.optBoolean("Recovery")) Text(l[18]+" · "+abs(target-q.getInt("Weight")))

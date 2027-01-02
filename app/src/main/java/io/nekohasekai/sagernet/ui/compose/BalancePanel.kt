@@ -129,9 +129,10 @@ internal fun balanceLabel(code: String) = when (code) {
 internal fun BalancePanel(policy: JSONObject) {
     val b = policy.optJSONObject("balance") ?: return
     val channels = b.optJSONArray("Channels") ?: return
-    val strategy = b.getInt("Strategy")
+    val strategy = b.optInt("Strategy",-1).takeIf { it in Strategy.entries.indices } ?: return
+    if ((0..1).any { channels.optJSONObject(it)?.optInt("Weight",-1) !in 0..100 }) return
     val colors = palette()
-    val preset = if (strategy == Strategy.ADAPTIVE.ordinal) " · " + stringArrayResource(R.array.mb_presets)[b.getInt("Preset")] else ""
+    val preset = if (strategy == Strategy.ADAPTIVE.ordinal) " · " + stringArrayResource(R.array.mb_presets)[b.optInt("Preset",1).coerceIn(0,2)] else ""
     val title = if (policy.getString("mode") == ChannelMode.AGGREGATION.name)
         stringArrayResource(R.array.mb_strategies)[strategy] + preset else stringResource(R.string.mb_policy)
     Panel(title) {
@@ -145,9 +146,9 @@ internal fun BalancePanel(policy: JSONObject) {
             drawRect(if (w+m == 0) colors[2].copy(alpha = .15f) else colors[1])
             drawRect(colors[0], size = Size(size.width*w/100f, size.height))
         }
-        val a = wifi.getLong("New")
-        val c = cell.getLong("New")
-        Text(stringResource(R.string.mb_new) + " · " + if (a+c == 0L) "—" else
+        val a = wifi.optLong("New",-1)
+        val c = cell.optLong("New",-1)
+        Text(stringResource(R.string.mb_new) + " · " + if (a < 0 || c < 0 || a+c == 0L) "—" else
             "Wi-Fi ${mpShare(a,a+c).roundToInt()}% ($a) · " + stringResource(R.string.mp_mobile) + " ${100-mpShare(a,a+c).roundToInt()}% ($c)")
         Text(stringResource(reasonLabel(b.optString("Reason"))))
         if (strategy == 1 && w+m == 100) WhyWeights(b, w)
@@ -159,27 +160,27 @@ internal fun BalancePanel(policy: JSONObject) {
 internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disabled: Boolean, ready: Boolean) {
     val b = policy.optJSONObject("balance") ?: return
     val q = b.optJSONArray("Channels")?.optJSONObject(i) ?: return
-    val n = q.getInt("Count")
-    val score = q.getInt("Score")
+    val n = q.optInt("Count")
+    val score = q.optInt("Score",-1)
     val labels = stringArrayResource(R.array.mb_metrics)
     val none = "—"
     fun number(key: String) = probeText(q.optDouble(key, Double.NaN))
     val ms = stringResource(R.string.mb_ms)
     fun time(key: String, min: Int = 1) = if (n < min) none else number(key) + " " + ms
     Text(labels[0] + " · " + time("Last") + "   " + labels[1] + " · " + time("Jitter", 2))
-    Text(stringArrayResource(R.array.sm_detail)[15] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + q.getInt("Weight") + "%")
-    Text(labels[4] + " · " + if (n == 0) none else stringResource(R.string.mr_seconds, q.getInt("Age")))
+    Text(stringArrayResource(R.array.sm_detail)[15] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + (q.optInt("Weight",-1).takeIf { it in 0..100 }?.let { "$it%" } ?: none))
+    Text(labels[4] + " · " + if (n == 0 || q.optInt("Age",-1)<0) none else stringResource(R.string.mr_seconds, q.getInt("Age")))
     SmartDetails(policy, q, i, expanded, ready)
     if (!expanded) return
     Text(labels[5] + " · " + time("Mean"))
     Text(labels[6] + " · " + time("Min") + " / " + time("Max") + " ($n)")
-    val rates = if (q.getInt("Samples") < 3 || q.getInt("RateAge") > 30) none else "↓ " + number("Down") + "  ↑ " + number("Up") + " " + stringResource(R.string.mb_mbps)
+    val rates = if (q.optInt("Samples") < 3 || q.optInt("RateAge",31) > 30) none else "↓ " + number("Down") + "  ↑ " + number("Up") + " " + stringResource(R.string.mb_mbps)
     Text(labels[7] + " · " + rates)
-    val good = q.getLong("Success")
-    val total = good + q.getLong("Failure")
+    val good = q.optLong("Success")
+    val total = good + q.optLong("Failure")
     Text(labels[8] + " · " + if (total == 0L) none else probeText(mpShare(good,total)) + "%")
-    Text(labels[9] + " · " + q.getInt("Streak"))
-    Text(labels[10] + " · " + if (score < 0) none else q.getInt("Confidence").toString() + "%")
+    Text(labels[9] + " · " + q.optString("Streak",none))
+    Text(labels[10] + " · " + if (score < 0 || !q.has("Confidence")) none else q.optInt("Confidence").toString() + "%")
     Text(stringResource(when {
         disabled -> R.string.wp_disabled
         !ready -> R.string.mb_availability

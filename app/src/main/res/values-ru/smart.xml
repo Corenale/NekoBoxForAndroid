@@ -15,7 +15,7 @@
     <string name="sm_resources">Использование ресурсов</string>
     <string name="sm_note">Минутные интервалы в памяти текущей сессии VPN. Перезапуск или сброс очищает историю. Пропуски означают отсутствие данных.</string>
     <string-array name="sm_charts"><item>Загрузка (Мбит/с)</item><item>Отдача (Мбит/с)</item><item>Задержка пробы (мс)</item><item>Веса балансировщика</item><item>Доступность</item><item>Вероятная перегрузка</item><item>Память Go (МиБ)</item></string-array>
-    <string-array name="sm_hours"><item>1 ч</item><item>6 ч</item><item>12 ч</item><item>24 ч</item></string-array>
+    <string-array name="sm_hours"><item>15 мин</item><item>30 мин</item><item>1 ч</item><item>6 ч</item><item>12 ч</item><item>24 ч</item></string-array>
     <string-array name="sm_process"><item>Процесс · выделено в куче Go (МиБ)</item><item>Занято кучей (МиБ)</item><item>Горутины</item><item>Дескрипторы процесса</item><item>Время работы MultiPath (с)</item><item>TCP</item><item>UDP</item><item>Регистрации</item><item>Ожидают</item><item>Завершаемые поколения</item><item>Закрыто</item><item>Отменено</item><item>Возможные зависания</item><item>Обход VPN</item><item>Маршрут IPv4 по умолчанию</item><item>Маршрут IPv6 по умолчанию</item><item>DNS в TUN</item><item>Исключено приложений</item><item>Явно включено приложений</item><item>Режим каналов</item></string-array>
     <string-array name="sm_identity"><item>Нет разрешения на геолокацию</item><item>Для определения Wi-Fi нужна точная геолокация</item><item>Геолокация отключена</item><item>Android ограничивает определение Wi-Fi в фоне</item><item>Wi-Fi временно не опознан или совпадение неоднозначно</item><item>Открыть настройки</item><item>Для агрегации определять имя Wi-Fi необязательно.</item></string-array>
     <string name="sm_profile">Ошибка сетевого профиля VPN</string>
@@ -34,4 +34,5 @@
     <string name="sm_healed">Качество восстановилось</string>
     <string name="sm_confidence">Изменилась достоверность измерений</string>
     <string name="sm_correction">Коррекция Wi-Fi из-за перегрузки (п. п.)</string>
+    <string-array name="rl_history"><item>Среднее за минуту</item><item>Минимум за минуту</item><item>Максимум за минуту</item><item>Масштабировать по доступной истории</item><item>Мин. / среднее / макс. по точкам графика</item><item>Канал потерян</item><item>Канал восстановлен</item><item>Начало перегрузки</item><item>Конец перегрузки</item><item>Задержка пробы · касание метки показывает события</item></string-array>
 </resources>

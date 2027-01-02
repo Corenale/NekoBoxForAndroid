@@ -15,7 +15,7 @@
     <string name="sm_resources">Resource usage</string>
     <string name="sm_note">Minute samples in memory for this VPN session. Restart or reset clears history. Gaps indicate missing data.</string>
     <string-array name="sm_charts"><item>Download (Mbps)</item><item>Upload (Mbps)</item><item>Probe latency (ms)</item><item>Adaptive weights</item><item>Availability</item><item>Likely congestion</item><item>Go heap (MiB)</item></string-array>
-    <string-array name="sm_hours"><item>1 h</item><item>6 h</item><item>12 h</item><item>24 h</item></string-array>
+    <string-array name="sm_hours"><item>15 min</item><item>30 min</item><item>1 h</item><item>6 h</item><item>12 h</item><item>24 h</item></string-array>
     <string-array name="sm_process"><item>Process · Go heap allocated (MiB)</item><item>Heap in use (MiB)</item><item>Goroutines</item><item>Process file descriptors</item><item>MultiPath uptime (s)</item><item>TCP</item><item>UDP</item><item>Leases</item><item>Pending</item><item>Retiring generations</item><item>Closed</item><item>Cancelled</item><item>Suspected stalls</item><item>VPN bypass</item><item>IPv4 default route</item><item>IPv6 default route</item><item>TUN DNS</item><item>Excluded apps</item><item>Explicitly included apps</item><item>Channel mode</item></string-array>
     <string-array name="sm_identity"><item>Location permission missing</item><item>Precise location required to identify Wi-Fi</item><item>Location services disabled</item><item>Android restricts Wi-Fi identity in background</item><item>Wi-Fi identity temporarily unavailable or ambiguous</item><item>Open settings</item><item>Wi-Fi identification is optional for aggregation.</item></string-array>
     <string name="sm_profile">Invalid VPN network profile</string>
@@ -34,4 +34,5 @@
     <string name="sm_healed">Quality recovered</string>
     <string name="sm_confidence">Measurement confidence changed</string>
     <string name="sm_correction">Wi-Fi congestion adjustment (pp)</string>
+    <string-array name="rl_history"><item>Minute average</item><item>Minute minimum</item><item>Minute maximum</item><item>Fit available history</item><item>Min / mean / max of displayed points</item><item>Channel lost</item><item>Channel restored</item><item>Congestion started</item><item>Congestion ended</item><item>Probe latency · tap a marker for events</item></string-array>
 </resources>

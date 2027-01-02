@@ -589,9 +589,9 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
 
     // One atomic snapshot. Send only new samples after the initial backfill.
     fun dashboard(epoch: Long, after: Long, action: Int): String {
-        if (action in 10..13) {
+        if (action in 10..15) {
             val now = SystemClock.elapsedRealtime()
-            val snapshots = synchronized(this) { minutes.map { it.snapshot(now, listOf(1,6,12,24)[action-10]) } }
+            val snapshots = synchronized(this) { minutes.map { it.window(now, historyWindows[action-10]) } }
             return "$now;" + snapshots.joinToString(";") { it() }
         }
         return currentDashboard(epoch, after, action)

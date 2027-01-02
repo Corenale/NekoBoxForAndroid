@@ -133,7 +133,7 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span: Int, seconds: Boolean = false) {
+internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span: Int, seconds: Boolean = false, events: List<Map<Long,Double>> = emptyList(), latencyMode: Int = 0) {
     val colors = palette()
     val labels = if (kind == 6) stringArrayResource(R.array.sm_process).take(2)
         else listOf(stringResource(R.string.mp_wifi), stringResource(R.string.mp_mobile))
@@ -143,6 +143,7 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
     var mask by rememberSaveable { mutableIntStateOf(3) }
     val start = end-span+1
     Panel(stringArrayResource(R.array.sm_charts)[kind]) {
+        if (kind == 2) Text(stringArrayResource(R.array.rl_history)[latencyMode])
         FlowRow {
             labels.forEachIndexed { i, name ->
                 val bit = 1 shl i
@@ -151,15 +152,33 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
         }
         if (data.all { it.isEmpty() }) { Text("—"); return@Panel }
         Text(if (percent) "100%" else probeText(ceiling))
+        if (events.isNotEmpty()) {
+            Text(stringArrayResource(R.array.rl_history)[4])
+            data.forEachIndexed { i, line ->
+                if (line.isNotEmpty() && mask and (1 shl i) != 0) {
+                    Text(labels[i]+" · "+listOf(line.values.min(),line.values.average(),line.values.max()).joinToString(" / ") { probeText(it) })
+                }
+            }
+        }
         val current by rememberUpdatedState(start)
         Canvas(Modifier.fillMaxWidth().height(132.dp).pointerInput(span) {
             detectTapGestures { selected = current + (it.x/size.width*(span-1)).toInt() }
         }) {
             val step = size.width / (span-1)
+            if (selected in start..end) {
+                val x = step*(selected-start).toFloat()
+                drawLine(colors[2],Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+            }
             for (i in 0..1) {
                 if (mask and (1 shl i) == 0) continue
                 var last: Offset? = null
                 for (time in start..end) {
+                    val flags = events.getOrNull(i)?.get(time)?.toInt() ?: 0
+                    for (bit in 0..3) if (flags and (1 shl bit) != 0) {
+                        val x = step*(time-start).toFloat()
+                        val y = (bit*2+i+1)*size.height/10
+                        drawLine(colors[i],Offset(x,y),Offset(x,y+5.dp.toPx()),3.dp.toPx())
+                    }
                     val v = data[i][time]
                     if (v == null) { last = null; continue }
                     val point = Offset(step*(time-start).toFloat(), size.height*(1f-(v/ceiling).toFloat()))
@@ -177,13 +196,17 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
         Text("0   ·   " + clock(start) + " – " + clock(end))
         if (selected in start..end) {
             Text(clock(selected))
+            for ((i, line) in events.withIndex()) {
+                val flags = line[selected]?.toInt() ?: continue
+                for (bit in 0..3) if (flags and (1 shl bit) != 0) Text(labels[i]+" · "+stringArrayResource(R.array.rl_history)[5+bit])
+            }
             for (i in 0..1) if (mask and (1 shl i) != 0) Text(labels[i] + " · " + (data[i][selected]?.let { probeText(it) + if (percent) "%" else "" } ?: "—"))
         }
     }
 }
 
 private fun minuteValues(line: String): List<Map<Long,Double>> {
-    val series = List(6) { mutableMapOf<Long,Double>() }
+    val series = List(9) { mutableMapOf<Long,Double>() }
     line.split('|').filter(String::isNotBlank).forEach { row ->
         val a = row.split(',').map(String::toLong)
         fun add(i: Int, n: Long, divisor: Long, scale: Double) {
@@ -195,6 +218,8 @@ private fun minuteValues(line: String): List<Map<Long,Double>> {
         add(3,a[7],a[8],1.0)
         add(4,a[4],a[3],100.0)
         add(5,a[5],a[6],100.0)
+        if (a[11]>0) { add(6,a[13],1,1.0); add(7,a[14],1,1.0) }
+        if (a.getOrNull(17)?.let { it > 0 } == true) add(8,a[17],1,1.0)
     }
     return series
 }
@@ -221,12 +246,22 @@ internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
             } while (true)
         }
     }
-    val span = listOf(60,360,720,1440)[period]
+    var fit by rememberSaveable { mutableStateOf(true) }
+    var latencyMode by rememberSaveable { mutableIntStateOf(0) }
+    val end = rows.firstOrNull()?.toLongOrNull()?.div(60000) ?: 0L
+    val first = series.mapNotNull { it[0].keys.minOrNull() }.minOrNull()
+    val span = fittedSpan(historyWindows[period],end,first,fit)
 
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text(stringResource(R.string.sm_note))
-            if (!resources) Choices(stringArrayResource(R.array.sm_hours).toList(),period) { period = it }
+            if (!resources) {
+                val l = stringArrayResource(R.array.rl_history)
+                Choices(stringArrayResource(R.array.sm_hours).toList(),period) { period = it }
+                FilterChip(fit,{ fit = !fit },{ Text(l[3]) })
+                Text(l[9])
+                Choices(l.take(3),latencyMode) { latencyMode = it }
+            }
         }
         if (resources && rows.size == 2) item {
             val heap = rows[1].split('|').filter(String::isNotBlank).map { it.split(',').map(String::toLong) }
@@ -253,7 +288,8 @@ internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
             if (last != null) SmartChart(6,List(2) { i -> heap.associate { it[0]/60000 to it[1+i]/1048576.0 } },last[0]/60000,1440)
         }
         if (series.size == 2 && rows.size == 3) items(6) { i ->
-            SmartChart(i, series.map { it[i] },rows.first().toLong()/60000,span)
+            val key = if (i==2) listOf(2,6,7)[latencyMode] else i
+            SmartChart(i, series.map { it[key] },end,span,events=series.map { it[8] },latencyMode=latencyMode)
         }
     }
 }

@@ -80,7 +80,7 @@ internal fun BalanceEditor(value: BalanceSettings?, global: Boolean, update: (Ba
             }
             Text(stringResource(R.string.mb_energy))
         }
-        if (global) TextButton(onClick = { update(BalanceSettings()) }) { Text(stringResource(R.string.mb_reset)) }
+        if (global) TextButton(onClick = { update(BalanceSettings(limiter=c.limiter)) }) { Text(stringResource(R.string.mb_reset)) }
     }
 }
 
@@ -121,6 +121,15 @@ internal fun balanceLabel(code: String) = when (code) {
         "healing" -> R.string.sm_healing
         "healed" -> R.string.sm_healed
         "confidence" -> R.string.sm_confidence
+        "rlon" -> R.string.rl_on
+        "rloff" -> R.string.rl_off
+        "rlmanual" -> R.string.rl_manual
+        "rlapplied" -> R.string.rl_applied
+        "rlraised" -> R.string.rl_raised
+        "rllowered" -> R.string.rl_lowered
+        "rlreleased" -> R.string.rl_released
+        "rlexcluded" -> R.string.rl_excluded
+        "rlexpired" -> R.string.rl_expired
         else -> R.string.mb_invalid
     }
 }

@@ -75,9 +75,25 @@ internal fun WhyWeights(b: JSONObject, wifi: Int) {
     val factors = decision.optJSONArray("Metrics") ?: return
     if (b.getJSONArray("Channels").getJSONObject(0).optInt("Score",-1) < 0) return
     Text(l[7])
+    val detail = stringArrayResource(R.array.rl_limits)
+    Text(detail[23])
+    val mobile = stringResource(R.string.mp_mobile)
+    if (b.optJSONObject("Limiter")?.optJSONArray("Channels")?.let { links ->
+        (0..1).any { side -> (0..1).any { links.optJSONArray(side)?.optJSONObject(it)?.optBoolean("Bound")==true } }
+    }==true) Text(detail[15])
     for (i in 0..4) {
         val x = factors.optDouble(i)
-        if (x.isFinite() && abs(x-.5) > .005) Text(l[i+8] + " · " + probeText(x*100))
+        if (!x.isFinite()) continue
+        val raw = decision.optJSONArray("Raw")?.optJSONArray(i)
+        val a = raw?.optDouble(0) ?: -1.0
+        val c = raw?.optDouble(1) ?: -1.0
+        val change = decision.optJSONArray("Contribution")?.optDouble(i)
+        Text(l[i+8],style=MaterialTheme.typography.titleMedium)
+        if (a>=0 && c>=0) Text("Wi-Fi "+probeText(a)+" · "+mobile+" "+probeText(c))
+        else if (i!=0 || decision.optDouble("Ratio",0.0)<=0) Text(detail[20])
+        if (abs(x-.5)>.005) Text(detail[17]+" · "+if (x>.5) "Wi-Fi" else mobile)
+        Text(detail[19]+" · "+probeText(x*100)+"/100")
+        if (change!=null && change.isFinite()) Text(detail[18]+" · "+"%+.2f".format(change))
     }
     val score = b.getJSONArray("Channels").getJSONObject(0).getInt("Score")
     val appliedDelta = decision.getInt("Target") - score
@@ -97,10 +113,21 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     listOf("Open","Opening","Active","Idle","LongIdle","Closing","Stalled","Effective","RecentBytes").forEachIndexed { i,k ->
         Text(l[i+5] + " · " + if (k == "Effective") probeText(u.optDouble(k)) else u.optString(k,"—"))
     }
-    if (!adaptive) return
+    val extra = stringArrayResource(R.array.rl_limits)
+    Text(extra[21]+" · "+u.optString("Light","—"))
+    if (!adaptive && b.optJSONObject("Limiter")?.optInt("Mode")!=2) return
     val d = stringArrayResource(R.array.sm_directions)
     d.getOrNull(m.optInt("Direction",-1))?.let { Text(it) }
     val samples = m.optJSONArray("Counts") ?: org.json.JSONArray()
+    val count = samples.optInt(0)
+    val phase = when {
+        m.optBoolean("BaselineExpired") -> 3
+        count==0 -> 0
+        count<3 -> 1
+        m.optInt("State")==0 -> 4
+        else -> 2
+    }
+    Text(stringArrayResource(R.array.rl_baseline)[phase]+" · "+extra[22]+" "+minOf(count,3)+"/3")
     val latency = m.optJSONArray("Latencies") ?: org.json.JSONArray()
     for (i in 0..3) {
         val label = if (i == 0) l[14] else l[16] + " · " + d[i]

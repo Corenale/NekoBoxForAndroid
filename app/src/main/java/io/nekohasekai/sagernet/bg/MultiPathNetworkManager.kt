@@ -55,6 +55,25 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
     private fun learn(now: Long, next: org.json.JSONObject) {
         val channels = next.getJSONArray("Channels")
         val prev = balanceView.optJSONArray("Channels")
+        fun limits(view: org.json.JSONObject, i: Int, d: Int) =
+            view.optJSONObject("Limiter")?.optJSONArray("Channels")?.optJSONArray(i)?.optJSONObject(d)
+        for (i in 0..1) for (d in 0..1) {
+            val new = limits(next,i,d) ?: continue
+            val before = limits(balanceView,i,d)
+            val oldLimit = before?.optDouble("Applied") ?: 0.0
+            val limit = new.optDouble("Applied")
+            if (oldLimit==0.0 && limit>0) balanceEvent("rlexcluded$i")
+            if (before?.optDouble("Confidence",0.0)?.let { it>0 }==true && new.optDouble("Confidence")==0.0) balanceEvent("rlexpired$i")
+            if (oldLimit!=limit && applied?.limiter?.mode==2) {
+                val code = when {
+                    oldLimit==0.0 -> "rlapplied"
+                    limit==0.0 -> "rlreleased"
+                    limit>oldLimit -> "rlraised"
+                    else -> "rllowered"
+                }
+                balanceEvent("$code$i")
+            }
+        }
         if (prev != null && next.optBoolean("Saving") != balanceView.optBoolean("Saving"))
             balanceEvent(if (next.optBoolean("Saving")) "saving" else "awake")
         for (i in 0..1) {
@@ -155,6 +174,12 @@ internal class MultiPathNetworkManager(private val vpn: VpnService) : MultiPathP
         if (applied != null && value.strategy != applied?.strategy) balanceEvent("strategy")
         if (applied != null && value.strategy == Strategy.ADAPTIVE && value.preset != applied?.preset) balanceEvent("preset")
         if (value.strategy == Strategy.WEIGHTED) balanceEvent("manual")
+        val limit = value.limiter
+        if (limit != applied?.limiter) {
+            if (limit.mode != (applied?.limiter?.mode ?: 0)) balanceEvent(if (limit.mode==0) "rloff" else "rlon")
+            if (limit.mode==1) balanceEvent("rlmanual")
+            signal.configureLimiter(limit.wire())
+        }
         signal.configureSmart(value.flags, value.preference)
         if (!value.history) minutes.forEach { it.clear() }
         signal.configureBalance(value.strategy.ordinal, value.preset.ordinal, value.wifi, value.interval, value.minimum)

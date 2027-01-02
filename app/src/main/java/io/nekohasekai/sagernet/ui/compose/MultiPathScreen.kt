@@ -253,6 +253,7 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
             }
         }
         item { feed.data?.let { BalancePanel(it.policy) } }
+        item { feed.data?.let { RatePanel(it.policy) } }
         item {
             feed.data?.takeIf { it.policy.optBoolean("history") }?.let { d ->
                 TextButton({ navigate("history") }) { Text(stringResource(R.string.sm_history)) }
@@ -578,6 +579,11 @@ private fun Options(done: () -> Unit) {
             else if (!failed) CircularProgressIndicator()
             if (failed) Text(stringResource(R.string.wp_error))
         }
+        item {
+            saved?.let { BalanceSettings.decode(it) }?.let { settings ->
+                RateEditor(settings.limiter) { saved = settings.copy(limiter=it).encode() }
+            }
+        }
         item { Text(stringResource(R.string.mp_hosts)) }
         item { OutlinedTextField(hosts, { hosts = it }, Modifier.fillMaxWidth(), isError = !valid) }
         item { Text(stringResource(R.string.mr_options), style = MaterialTheme.typography.titleLarge) }
@@ -600,7 +606,7 @@ private fun Options(done: () -> Unit) {
                     saving = false
                     if (!failed) done()
                 }
-            }, enabled = valid && !saving && saved != null) { Text(stringResource(R.string.mp_save)) }
+            }, enabled = valid && !saving && saved?.let { BalanceSettings.decode(it)?.limiter?.valid } == true) { Text(stringResource(R.string.mp_save)) }
         }
     }
 }

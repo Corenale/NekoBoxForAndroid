@@ -1,0 +1,19 @@
+<resources>
+    <string name="rl_title">Умное ограничение скорости (Экспериментально)</string>
+    <string name="rl_enable">Включить ограничение скорости</string>
+    <string-array name="rl_mode"><item>Выкл.</item><item>Вручную</item><item>Адаптивно</item></string-array>
+    <string name="rl_help">Начните только с отдачи. Ограничение может уменьшить задержку и пиковую скорость. Загрузка регулируется после приёма. Эффект зависит от расположения очереди. Для авторежима нужны пассивное обучение и сопоставимые измерения.</string>
+    <string-array name="rl_limits"><item>Ограничить загрузку</item><item>Ограничить отдачу</item><item>Всего</item><item>Без ограничения</item><item>Мбит/с · 0 или 0,001–100000</item><item>Режим</item><item>Оценка скорости</item><item>Применено</item><item>Текущая скорость</item><item>Использование</item><item>Насыщение</item><item>Уверенность</item><item>Изменено (с назад)</item><item>Пауза (с)</item><item>Ограничено (с)</item><item>Ограниченные замеры исключены</item><item>Выбранные направления</item><item>Преимущество</item><item>Вклад в вес Wi-Fi (п. п.)</item><item>Относительная оценка Wi-Fi</item><item>Недостаточно сопоставимых данных</item><item>Низкоинтенсивная активность</item><item>Пробы в простое</item><item>Расчётные задержка и джиттер в мс, скорость в Мбит/с, надёжность 0–1, нагрузка в эквивалентах потоков</item></string-array>
+    <string-array name="rl_baseline"><item>Сбор базовой задержки</item><item>Частичная оценка</item><item>Базовая задержка определена</item><item>Оценка устарела</item><item>Недостаточно сопоставимых проб</item></string-array>
+    <string-array name="rl_states"><item>Выключено</item><item>Ручной лимит</item><item>Сбор данных</item><item>Наблюдение</item><item>Обнаружена перегрузка</item><item>Ограничение скорости</item><item>Проверка восстановления</item><item>Восстановление</item><item>Низкая достоверность</item></string-array>
+    <string-array name="rl_reasons"><item>—</item><item>Ручная настройка</item><item>Подтверждённая перегрузка</item><item>Стабильная задержка под нагрузкой</item><item>Восстановление или простой</item><item>Оценка недействительна</item><item>Задержка не улучшилась</item></string-array>
+    <string name="rl_on">Ограничитель включён</string>
+    <string name="rl_off">Ограничитель выключен</string>
+    <string name="rl_manual">Ручные лимиты изменены</string>
+    <string name="rl_applied">Применён адаптивный лимит</string>
+    <string name="rl_raised">Лимит увеличен</string>
+    <string name="rl_lowered">Лимит уменьшен</string>
+    <string name="rl_released">Адаптивный лимит снят</string>
+    <string name="rl_excluded">Ограниченный замер исключён</string>
+    <string name="rl_expired">Оценка скорости сброшена</string>
+</resources>

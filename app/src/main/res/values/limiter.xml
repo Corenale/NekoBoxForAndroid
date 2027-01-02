@@ -1,0 +1,19 @@
+<resources>
+    <string name="rl_title">Smart rate limiter (Experimental)</string>
+    <string name="rl_enable">Enable rate limiter</string>
+    <string-array name="rl_mode"><item>Off</item><item>Manual</item><item>Adaptive</item></string-array>
+    <string name="rl_help">Start with upload only. Limiting can reduce loaded latency and peak speed. Download pacing happens after reception. The effect depends on the queue location. Adaptive requires passive learning and comparable samples.</string>
+    <string-array name="rl_limits"><item>Limit download</item><item>Limit upload</item><item>Total</item><item>Unlimited</item><item>Mbps · 0 or 0.001–100000</item><item>Mode</item><item>Capacity</item><item>Applied</item><item>Throughput</item><item>Utilization</item><item>Saturated</item><item>Confidence</item><item>Changed (s ago)</item><item>Cooldown (s)</item><item>Limited (s)</item><item>Limiter-bound samples excluded</item><item>Enabled directions</item><item>Channel advantage</item><item>Contribution to Wi-Fi (pp)</item><item>Relative Wi-Fi score</item><item>Insufficient comparable data</item><item>Light active</item><item>Idle samples</item><item>Effective latency and jitter in ms, rate in Mbps, reliability 0–1, load in stream equivalents</item></string-array>
+    <string-array name="rl_baseline"><item>Collecting baseline</item><item>Partial baseline</item><item>Baseline established</item><item>Baseline expired</item><item>Insufficient comparable samples</item></string-array>
+    <string-array name="rl_states"><item>Disabled</item><item>Manual</item><item>Collecting data</item><item>Monitoring</item><item>Congestion detected</item><item>Rate limiting</item><item>Testing recovery</item><item>Recovering</item><item>Insufficient confidence</item></string-array>
+    <string-array name="rl_reasons"><item>—</item><item>Manual setting</item><item>Confirmed congestion</item><item>Stable latency with demand</item><item>Recovered or idle</item><item>Estimate invalidated</item><item>No latency improvement</item></string-array>
+    <string name="rl_on">Rate limiter enabled</string>
+    <string name="rl_off">Rate limiter disabled</string>
+    <string name="rl_manual">Manual limits changed</string>
+    <string name="rl_applied">Adaptive limit applied</string>
+    <string name="rl_raised">Adaptive limit increased</string>
+    <string name="rl_lowered">Adaptive limit decreased</string>
+    <string name="rl_released">Adaptive limit released</string>
+    <string name="rl_excluded">Limited observation excluded</string>
+    <string name="rl_expired">Capacity estimate invalidated</string>
+</resources>

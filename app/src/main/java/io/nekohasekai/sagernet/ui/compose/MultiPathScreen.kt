@@ -253,6 +253,7 @@ private fun Home(feed: Feed, units: Units, enabled: Boolean, navigate: (String) 
             }
         }
         item { feed.data?.let { BalancePanel(it.policy) } }
+        item { feed.data?.let { RatePanel(it.policy) } }
         item {
             feed.data?.takeIf { it.policy.optBoolean("history") }?.let { d ->
                 TextButton({ navigate("history") }) { Text(stringResource(R.string.sm_history)) }
@@ -382,6 +383,7 @@ private fun LinkCard(d: Dashboard, i: Int, units: Units) {
         Text(stringResource(R.string.mp_physical, stringResource(mpLabel(c.physical))))
         Text("↓ " + units.rate(d.rate(i*2+1)) + "   ↑ " + units.rate(d.rate(i*2)))
         Text(stringResource(R.string.mp_counts, f[1], units.bytes(c.up), units.bytes(c.down)))
+        BalanceDetails(policy, i, expanded, disabled, c.ready, f[11].toLong())
         if (f[8] != "0") Text(stringResource(R.string.mp_wait, ((f[8].toLong()-System.currentTimeMillis()+999)/1000).coerceAtLeast(0)))
         if (expanded) {
             HorizontalDivider()
@@ -577,6 +579,11 @@ private fun Options(done: () -> Unit) {
             else if (!failed) CircularProgressIndicator()
             if (failed) Text(stringResource(R.string.wp_error))
         }
+        item {
+            saved?.let { BalanceSettings.decode(it) }?.let { settings ->
+                RateEditor(settings.limiter) { saved = settings.copy(limiter=it).encode() }
+            }
+        }
         item { Text(stringResource(R.string.mp_hosts)) }
         item { OutlinedTextField(hosts, { hosts = it }, Modifier.fillMaxWidth(), isError = !valid) }
         item { Text(stringResource(R.string.mr_options), style = MaterialTheme.typography.titleLarge) }
@@ -599,7 +606,7 @@ private fun Options(done: () -> Unit) {
                     saving = false
                     if (!failed) done()
                 }
-            }, enabled = valid && !saving && saved != null) { Text(stringResource(R.string.mp_save)) }
+            }, enabled = valid && !saving && saved?.let { BalanceSettings.decode(it)?.limiter?.valid } == true) { Text(stringResource(R.string.mp_save)) }
         }
     }
 }

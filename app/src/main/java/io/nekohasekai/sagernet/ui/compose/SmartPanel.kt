@@ -60,6 +60,7 @@ internal fun IdentityHelp() {
 @Composable
 internal fun WhyWeights(b: JSONObject, wifi: Int) {
     val decision = b.optJSONObject("Decision") ?: return
+    if (!decision.has("Floor") || !decision.has("Target")) return
     var show by rememberSaveable { mutableStateOf(false) }
     TextButton({ show = !show }) { Text(stringResource(R.string.sm_why)) }
     if (!show) return
@@ -68,18 +69,34 @@ internal fun WhyWeights(b: JSONObject, wifi: Int) {
         return
     }
     val l = stringArrayResource(R.array.sm_decision)
-    Text(l[0] + " " + decision.getInt("Target") + "% · " + l[1] + " $wifi%")
+    Text(l[0] + " " + decision.optInt("Target") + "% · " + l[1] + " $wifi%")
     Text(l[2] + " " + decision.getInt("Floor") + "% · " + l[3] + " " + decision.getInt("Limit"))
     listOf("Recovery","FloorApplied","Limited").forEachIndexed { i, key -> if (decision.optBoolean(key)) Text(l[i+4]) }
     val factors = decision.optJSONArray("Metrics") ?: return
     if (b.getJSONArray("Channels").getJSONObject(0).optInt("Score",-1) < 0) return
     Text(l[7])
+    val detail = stringArrayResource(R.array.rl_limits)
+    Text(detail[23])
+    val mobile = stringResource(R.string.mp_mobile)
+    if (b.optJSONObject("Limiter")?.optJSONArray("Channels")?.let { links ->
+        (0..1).any { side -> (0..1).any { links.optJSONArray(side)?.optJSONObject(it)?.optBoolean("Bound")==true } }
+    }==true) Text(detail[15])
     for (i in 0..4) {
         val x = factors.optDouble(i)
-        if (x.isFinite() && abs(x-.5) > .005) Text(l[i+8] + " · " + probeText(x*100))
+        if (!x.isFinite()) continue
+        val raw = decision.optJSONArray("Raw")?.optJSONArray(i)
+        val a = raw?.optDouble(0) ?: -1.0
+        val c = raw?.optDouble(1) ?: -1.0
+        val change = decision.optJSONArray("Contribution")?.optDouble(i)
+        Text(l[i+8],style=MaterialTheme.typography.titleMedium)
+        if (a>=0 && c>=0) Text("Wi-Fi "+probeText(a)+" · "+mobile+" "+probeText(c))
+        else if (i!=0 || decision.optDouble("Ratio",0.0)<=0) Text(detail[20])
+        if (abs(x-.5)>.005) Text(detail[17]+" · "+if (x>.5) "Wi-Fi" else mobile)
+        Text(detail[19]+" · "+probeText(x*100)+"/100")
+        if (change!=null && change.isFinite()) Text(detail[18]+" · "+"%+.2f".format(change))
     }
     val score = b.getJSONArray("Channels").getJSONObject(0).getInt("Score")
-    val appliedDelta = decision.getInt("Target") - score
+    val appliedDelta = decision.optInt("Target") - score
     if (appliedDelta != 0) Text(stringResource(R.string.sm_correction) + " " + "%+d".format(appliedDelta))
     if (decision.optDouble("Ratio") > 0) Text(l[13] + " · " + probeText(decision.getDouble("Ratio")*100) + "%")
 }
@@ -89,32 +106,37 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
     val m = q.optJSONObject("Monitor") ?: return
     val b = policy.getJSONObject("balance")
     val adaptive = b.optInt("Strategy") == 1 && policy.optBoolean("learning")
-    if (adaptive && ready) Text(stringArrayResource(R.array.sm_states)[m.getInt("State")])
+    if (adaptive && ready) Text(stringArrayResource(R.array.sm_states)[m.optInt("State").coerceIn(0,6)])
     if (!expanded || !ready) return
     val l = stringArrayResource(R.array.sm_detail)
-    val u = m.getJSONObject("Usage")
+    val u = m.optJSONObject("Usage") ?: JSONObject()
     listOf("Open","Opening","Active","Idle","LongIdle","Closing","Stalled","Effective","RecentBytes").forEachIndexed { i,k ->
-        Text(l[i+5] + " · " + if (k == "Effective") probeText(u.getDouble(k)) else u.getLong(k).toString())
+        Text(l[i+5] + " · " + if (k == "Effective") probeText(u.optDouble(k)) else u.optString(k,"—"))
     }
-    if (!adaptive) return
+    val extra = stringArrayResource(R.array.rl_limits)
+    Text(extra[21]+" · "+u.optString("Light","—"))
+    if (!adaptive && b.optJSONObject("Limiter")?.optInt("Mode")!=2) return
     val d = stringArrayResource(R.array.sm_directions)
-    Text(d[m.getInt("Direction")])
-    val samples = m.getJSONArray("Counts")
-    val latency = m.getJSONArray("Latencies")
+    d.getOrNull(m.optInt("Direction",-1))?.let { Text(it) }
+    val samples = m.optJSONArray("Counts") ?: org.json.JSONArray()
+    val count = samples.optInt(0)
+    val phase = baselinePhase(m)
+    Text(stringArrayResource(R.array.rl_baseline)[phase]+" · "+extra[22]+" "+minOf(count,3)+"/3")
+    val latency = m.optJSONArray("Latencies") ?: org.json.JSONArray()
     for (i in 0..3) {
         val label = if (i == 0) l[14] else l[16] + " · " + d[i]
-        Text(label + " · " + if (samples.getInt(i) < (if (i == 0) 3 else 2)) "—" else probeText(latency.getDouble(i)))
+        Text(label + " · " + if (samples.optInt(i) < (if (i == 0) 3 else 2)) "—" else probeText(latency.optDouble(i)))
     }
-    val category = m.getInt("Category")
+    val category = m.optInt("Category").coerceIn(0,4)
     Text(stringResource(R.string.sm_loaded) + " · " + stringArrayResource(R.array.sm_categories)[category])
-    if (category > 0) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
+    if (category > 0 && m.optDouble("Increase").isFinite() && m.optDouble("Relative").isFinite()) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
     for (i in 0..1) {
-        val r = m.getJSONArray("Rates").getJSONObject(i)
-        val valid = r.getInt("Count") >= 5
-        Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.getDouble("Typical")) + " / " + probeText(r.getDouble("Recent")))
+        val r = m.optJSONArray("Rates")?.optJSONObject(i) ?: continue
+        val valid = r.optInt("Count") >= 5 && r.optDouble("Confidence").isFinite() && r.optInt("Age",-1)>=0
+        Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.optDouble("Typical")) + " / " + probeText(r.optDouble("Recent")))
         if (valid) Text(l[1]+" "+probeText(100*r.getDouble("Confidence"))+"% · "+l[2]+" "+r.getInt("Count")+" · "+l[3]+" "+r.getInt("Age"))
     }
-    val decisionRates = b.getJSONObject("Decision")
+    val decisionRates = b.optJSONObject("Decision") ?: return
     if (q.optInt("Score",-1) >= 0 && decisionRates.optDouble("Ratio",0.0)>0) {
         listOf("Download","Upload").forEachIndexed { i, key ->
             val part = decisionRates.optDouble(key,-1.0)
@@ -122,9 +144,9 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
         }
     }
     if (m.optInt("LastDegradation",-1) >= 0) Text(l[4]+" · "+m.getInt("LastDegradation"))
-    val decision = b.getJSONObject("Decision")
-    if (decision.optInt("Limit") > 0 && q.getInt("Weight") in 1..99) {
-        val target = decision.getInt("Target").let { if (index == 0) it else 100-it }
+    val decision = decisionRates
+    if (decision.optInt("Limit") > 0 && decision.has("Target") && q.optInt("Weight") in 1..99) {
+        val target = decision.optInt("Target").let { if (index == 0) it else 100-it }
         Text(l[17]+" · $target%")
         if (decision.optBoolean("Recovery")) Text(l[18]+" · "+abs(target-q.getInt("Weight")))
     }
@@ -132,7 +154,7 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span: Int, seconds: Boolean = false) {
+internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span: Int, seconds: Boolean = false, events: List<Map<Long,Double>> = emptyList(), latencyMode: Int = 0) {
     val colors = palette()
     val labels = if (kind == 6) stringArrayResource(R.array.sm_process).take(2)
         else listOf(stringResource(R.string.mp_wifi), stringResource(R.string.mp_mobile))
@@ -142,6 +164,7 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
     var mask by rememberSaveable { mutableIntStateOf(3) }
     val start = end-span+1
     Panel(stringArrayResource(R.array.sm_charts)[kind]) {
+        if (kind == 2) Text(stringArrayResource(R.array.rl_history)[latencyMode])
         FlowRow {
             labels.forEachIndexed { i, name ->
                 val bit = 1 shl i
@@ -150,15 +173,33 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
         }
         if (data.all { it.isEmpty() }) { Text("—"); return@Panel }
         Text(if (percent) "100%" else probeText(ceiling))
+        if (events.isNotEmpty()) {
+            Text(stringArrayResource(R.array.rl_history)[4])
+            data.forEachIndexed { i, line ->
+                if (line.isNotEmpty() && mask and (1 shl i) != 0) {
+                    Text(labels[i]+" · "+listOf(line.values.min(),line.values.average(),line.values.max()).joinToString(" / ") { probeText(it) })
+                }
+            }
+        }
         val current by rememberUpdatedState(start)
         Canvas(Modifier.fillMaxWidth().height(132.dp).pointerInput(span) {
             detectTapGestures { selected = current + (it.x/size.width*(span-1)).toInt() }
         }) {
             val step = size.width / (span-1)
+            if (selected in start..end) {
+                val x = step*(selected-start).toFloat()
+                drawLine(colors[2],Offset(x,0f),Offset(x,size.height),1.dp.toPx())
+            }
             for (i in 0..1) {
                 if (mask and (1 shl i) == 0) continue
                 var last: Offset? = null
                 for (time in start..end) {
+                    val flags = events.getOrNull(i)?.get(time)?.toInt() ?: 0
+                    for (bit in 0..3) if (flags and (1 shl bit) != 0) {
+                        val x = step*(time-start).toFloat()
+                        val y = (bit*2+i+1)*size.height/10
+                        drawLine(colors[i],Offset(x,y),Offset(x,y+5.dp.toPx()),3.dp.toPx())
+                    }
                     val v = data[i][time]
                     if (v == null) { last = null; continue }
                     val point = Offset(step*(time-start).toFloat(), size.height*(1f-(v/ceiling).toFloat()))
@@ -176,13 +217,17 @@ internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span
         Text("0   ·   " + clock(start) + " – " + clock(end))
         if (selected in start..end) {
             Text(clock(selected))
+            for ((i, line) in events.withIndex()) {
+                val flags = line[selected]?.toInt() ?: continue
+                for (bit in 0..3) if (flags and (1 shl bit) != 0) Text(labels[i]+" · "+stringArrayResource(R.array.rl_history)[5+bit])
+            }
             for (i in 0..1) if (mask and (1 shl i) != 0) Text(labels[i] + " · " + (data[i][selected]?.let { probeText(it) + if (percent) "%" else "" } ?: "—"))
         }
     }
 }
 
 private fun minuteValues(line: String): List<Map<Long,Double>> {
-    val series = List(6) { mutableMapOf<Long,Double>() }
+    val series = List(9) { mutableMapOf<Long,Double>() }
     line.split('|').filter(String::isNotBlank).forEach { row ->
         val a = row.split(',').map(String::toLong)
         fun add(i: Int, n: Long, divisor: Long, scale: Double) {
@@ -194,6 +239,8 @@ private fun minuteValues(line: String): List<Map<Long,Double>> {
         add(3,a[7],a[8],1.0)
         add(4,a[4],a[3],100.0)
         add(5,a[5],a[6],100.0)
+        if (a[11]>0) { add(6,a[13],1,1.0); add(7,a[14],1,1.0) }
+        if (a.getOrNull(17)?.let { it > 0 } == true) add(8,a[17],1,1.0)
     }
     return series
 }
@@ -220,12 +267,22 @@ internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
             } while (true)
         }
     }
-    val span = listOf(60,360,720,1440)[period]
+    var fit by rememberSaveable { mutableStateOf(true) }
+    var latencyMode by rememberSaveable { mutableIntStateOf(0) }
+    val end = rows.firstOrNull()?.toLongOrNull()?.div(60000) ?: 0L
+    val first = series.mapNotNull { it[0].keys.minOrNull() }.minOrNull()
+    val span = fittedSpan(historyWindows[period],end,first,fit)
 
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text(stringResource(R.string.sm_note))
-            if (!resources) Choices(stringArrayResource(R.array.sm_hours).toList(),period) { period = it }
+            if (!resources) {
+                val l = stringArrayResource(R.array.rl_history)
+                Choices(stringArrayResource(R.array.sm_hours).toList(),period) { period = it }
+                FilterChip(fit,{ fit = !fit },{ Text(l[3]) })
+                Text(l[9])
+                Choices(l.take(3),latencyMode) { latencyMode = it }
+            }
         }
         if (resources && rows.size == 2) item {
             val heap = rows[1].split('|').filter(String::isNotBlank).map { it.split(',').map(String::toLong) }
@@ -252,7 +309,8 @@ internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
             if (last != null) SmartChart(6,List(2) { i -> heap.associate { it[0]/60000 to it[1+i]/1048576.0 } },last[0]/60000,1440)
         }
         if (series.size == 2 && rows.size == 3) items(6) { i ->
-            SmartChart(i, series.map { it[i] },rows.first().toLong()/60000,span)
+            val key = if (i==2) listOf(2,6,7)[latencyMode] else i
+            SmartChart(i, series.map { it[key] },end,span,events=series.map { it[8] },latencyMode=latencyMode)
         }
     }
 }

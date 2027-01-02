@@ -42,12 +42,14 @@ func (g *group) syncBalanceLocked() {
 		if options&learn != b.options&learn {
 			b.learners = [2]learner{}
 		}
+		b.returning = 0
 		b.options = options
 		b.last = time.Time{}
 		b.ramp = 0
 	}
 	if epoch := g.signals.association.Load(); epoch != b.association {
 		b.association = epoch
+		b.returning = 0
 		b.reset(0, b.q[0].Generation)
 		g.windows[0].last = time.Time{}
 	}
@@ -139,6 +141,7 @@ func (q quality) reliability(now time.Time) float64 {
 }
 
 type evidence struct {
+	bound            [2][2]bool
 	effective        [2]float64
 	states           [2]int
 	loads            [2]int64
@@ -175,6 +178,11 @@ func fraction(a, b float64) float64 {
 	return a / (a + b)
 }
 func (b *scheduler) reset(i int32, gen int64) {
+	// A pending return survives replacement of the missing side only.
+	if b.returning != 1-2*int(i) {
+		b.returning = 0
+	}
+	b.ramp = 0
 	b.accelerated[i] = time.Time{}
 	b.decision = decision{}
 	b.q[i] = quality{Generation: gen}
@@ -226,13 +234,21 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 	}
 	var metrics [5]float64
 	for i := range metrics {
+		b.decision.Raw[i] = [2]float64{-1, -1}
+	}
+	b.decision.Raw[3] = [2]float64{a.reliability(now), c.reliability(now)}
+	b.decision.Raw[4] = [2]float64{float64(load[0]), float64(load[1])}
+	for i := range metrics {
 		metrics[i] = .5
 	}
 	if rates {
+		b.decision.Raw[0] = [2]float64{a.Down + a.Up, c.Down + c.Up}
 		metrics[0] = fraction(a.Down+a.Up, c.Down+c.Up)
 		b.confidence += 40
 	}
 	if probes {
+		b.decision.Raw[1] = [2]float64{a.Mean, c.Mean}
+		b.decision.Raw[2] = [2]float64{a.Jitter, c.Jitter}
 		trust := min(1., (120-age)/30)
 		metrics[1] += (fraction(c.Mean, a.Mean) - .5) * trust
 		metrics[2] += (fraction(c.Jitter+1, a.Jitter+1) - .5) * trust
@@ -254,6 +270,7 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 	var score, largest float64
 	b.reason = "equal"
 	for i, w := range coefficients[b.cfg.Preset] {
+		b.decision.Contribution[i] = w * (metrics[i] - .5)
 		score += w * metrics[i]
 		if impact := math.Abs(metrics[i]-.5) * w; impact > largest {
 			largest = impact
@@ -264,10 +281,12 @@ func (b *scheduler) compare(now time.Time, load [2]int64) (int, bool) {
 }
 func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	if !available[0] || !available[1] {
+		b.ramp = 0
+		b.decision = decision{}
 		if !available[0] && !available[1] {
 			b.returning = 0
 		}
-		if b.both && available[0] != available[1] {
+		if (b.both || b.returning != 0) && available[0] != available[1] {
 			b.ramp = 0
 			b.returning = 1
 			if available[0] {
@@ -291,6 +310,7 @@ func (b *scheduler) update(now time.Time, available [2]bool, load [2]int64) {
 	for i, q := range b.q {
 		if b.enabled(learn) {
 			l := &b.learners[i]
+			current.bound[i] = l.bound
 			current.effective[i] = l.Usage.Effective
 			current.states[i] = l.State
 			for _, r := range l.Rates {
@@ -441,6 +461,7 @@ type channelView struct {
 	New                            int64
 }
 type balanceView struct {
+	Limiter                             *limitView `json:",omitempty"`
 	Decision                            decision
 	Closed, Cancelled, Retiring, Stalls int64
 	Saving                              bool
@@ -456,6 +477,13 @@ func (s *Signals) BalanceSnapshot() string {
 		return "{}"
 	}
 	copy := *v
+	if copy.Limiter != nil {
+		s.limiter.mu.Lock()
+		if s.limiter.cfg.Mode == 0 {
+			copy.Limiter = nil
+		}
+		s.limiter.mu.Unlock()
+	}
 	for i := range copy.Channels {
 		c := &copy.Channels[i]
 		if c.Count > 0 {
@@ -508,6 +536,13 @@ func (g *group) refreshBalance(now time.Time) {
 				}
 				rx, tx := float64(down-w.down)*8e-6/dt, float64(up-w.up)*8e-6/dt
 				active := g.stats[i].active.Load()
+				mask := g.signals.limiter.mask.Load()
+				for d := range 2 {
+					b.learners[i].bound[d] = mask&(1<<d|1<<(2+2*i+d)) != 0
+				}
+				if b.options&learn == 0 {
+					b.learners[i].rate = [2]float64{rx, tx}
+				}
 				if b.options&learn != 0 {
 					b.learners[i].traffic(now, rx, tx, u)
 					if b.enabled(learn) {
@@ -516,7 +551,9 @@ func (g *group) refreshBalance(now time.Time) {
 				} else {
 					b.learners[i].Usage = u
 				}
-				b.q[i].observe(now, rx, tx, active)
+				if !b.learners[i].bound[0] && !b.learners[i].bound[1] {
+					b.q[i].observe(now, rx, tx, active)
+				}
 			}
 			w.last = now
 			w.down = down
@@ -540,6 +577,7 @@ func (g *group) refreshBalance(now time.Time) {
 			v.Channels[i].New += n
 		}
 	}
+	v.Limiter = g.signals.limiter.refresh(now, b, live)
 	b.update(now, live, load)
 	v.Saving = now.Sub(b.traffic) > 60*time.Second && now.Sub(g.signals.start) > 60*time.Second
 	v.Decision = b.decision

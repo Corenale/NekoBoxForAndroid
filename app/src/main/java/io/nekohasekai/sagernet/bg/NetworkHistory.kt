@@ -1,5 +1,9 @@
 package io.nekohasekai.sagernet.bg
 
+internal val historyWindows = listOf(15,30,60,360,720,1440)
+internal fun fittedSpan(requested: Int, end: Long, first: Long?, fit: Boolean) =
+    if (!fit || first == null) requested else (end-first+1).coerceIn(2L, requested.toLong()).toInt()
+
 internal data class Reading(
     val down: Long, val up: Long, val ready: Boolean, val failures: Int,
     val weight: Int?, val congested: Boolean?, val probe: Pair<Long, Int>,
@@ -19,6 +23,7 @@ internal class NetworkHistory {
         var monitored = 0L
         var weighted = 0L
         var weights = 0L
+        var transitions = 0
         var failures = 0
         var peak = -1.0
         var count = 0
@@ -30,7 +35,7 @@ internal class NetworkHistory {
 
         fun encode() = listOf(id, down, up, elapsed, available, congestion, monitored,
             weights, weighted, failures, peak.toInt(), count, sum.toLong(),
-            if (count > 0) low.toInt() else -1, high.toInt(), jitter.toLong(), jitterCount).joinToString(",")
+            if (count > 0) low.toInt() else -1, high.toInt(), jitter.toLong(), jitterCount, transitions).joinToString(",")
     }
 
     private val ring = arrayOfNulls<Minute>(1440)
@@ -75,6 +80,9 @@ internal class NetworkHistory {
             a.weight?.let { m.weights += it * ms; m.weighted += ms }
             if (dt >= 500 && down+up >= 4096) m.peak = maxOf(m.peak, (down+up)*8.0/dt)
             if (end == now) {
+                if (r.ready != a.ready) m.transitions = m.transitions or (if (r.ready) 2 else 1)
+                if (r.congested != null && a.congested != null && r.congested != a.congested)
+                    m.transitions = m.transitions or (if (r.congested) 4 else 8)
                 m.failures += (r.failures-a.failures).coerceAtLeast(0)
                 if (a.probe != r.probe && r.latency != null) {
                     m.count++
@@ -88,12 +96,12 @@ internal class NetworkHistory {
         }
     }
 
-    fun encode(now: Long, hours: Int) = snapshot(now,hours)()
+    fun encode(now: Long, hours: Int) = window(now,hours*60)()
 
     // Capture primitive counters under the manager lock, format after releasing it.
-    fun snapshot(now: Long, hours: Int): () -> String {
+    fun window(now: Long, minutes: Int): () -> String {
         val end = now / 60000
-        val rows = (end-hours.coerceIn(1,24)*60+1..end).mapNotNull { id ->
+        val rows = (end-minutes.coerceIn(1,1440)+1..end).mapNotNull { id ->
             if (id < 0) null else ring[(id%ring.size).toInt()]?.takeIf { it.id == id }?.copyMinute()
         }
         return { rows.joinToString("|") { it.encode() } }

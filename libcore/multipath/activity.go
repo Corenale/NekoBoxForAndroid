@@ -11,17 +11,19 @@ import (
 // No clock, lock or allocation on the data path. Only the sampler touches
 // last/blocked/suspect, under link.mu.
 type activity struct {
-	meaningful    bool
-	bytes         atomic.Int64
-	writers       atomic.Int32
-	udp           atomic.Bool
-	last, blocked time.Time
-	suspect       bool
+	sampled, light time.Time
+	regular        int
+	meaningful     bool
+	bytes          atomic.Int64
+	writers        atomic.Int32
+	udp            atomic.Bool
+	last, blocked  time.Time
+	suspect        bool
 }
 type usage struct {
-	Open, Opening, Active, Idle, LongIdle, Stalled, Closing, RecentBytes int64
-	TCP, UDP, Leases                                                     int64
-	Effective                                                            float64
+	Open, Opening, Active, Light, Idle, LongIdle, Stalled, Closing, RecentBytes int64
+	TCP, UDP, Leases                                                            int64
+	Effective                                                                   float64
 }
 type lifetime struct {
 	closed, closing, stalls, leases atomic.Int64
@@ -43,7 +45,20 @@ func (l *link) sampleUsage(now time.Time) usage {
 		}
 		n := c.bytes.Swap(0)
 		u.RecentBytes += n
-		if n >= 4096 {
+		dt := now.Sub(c.sampled)
+		if c.sampled.IsZero() {
+			dt = time.Second
+		}
+		c.sampled = now
+		if dt > 2500*time.Millisecond || n == 0 {
+			c.regular = 0
+		} else if dt >= 500*time.Millisecond {
+			c.regular = min(3, c.regular+1)
+			if c.regular >= 3 {
+				c.light = now
+			}
+		}
+		if n >= int64(4096*max(.5, dt.Seconds())) && dt <= 2500*time.Millisecond {
 			c.meaningful = true
 			c.last = now
 		}
@@ -61,14 +76,16 @@ func (l *link) sampleUsage(now time.Time) usage {
 			u.Stalled++
 		case c.meaningful && now.Sub(c.last) < 5*time.Second:
 			u.Active++
-		case now.Sub(c.last) >= 60*time.Second:
+		case !c.light.IsZero() && now.Sub(c.light) < 5*time.Second:
+			u.Light++
+		case now.Sub(c.last) >= 60*time.Second && (c.light.IsZero() || now.Sub(c.light) >= 60*time.Second):
 			u.LongIdle++
 		default:
 			u.Idle++
 		}
 	}
 	// Idle descriptors collectively contribute less than one active stream.
-	u.Effective = float64(u.Opening+u.Active) + min(.5, .1*float64(u.Idle))
+	u.Effective = float64(u.Opening+u.Active) + min(.5, .1*float64(u.Idle)) + min(1., .2*float64(u.Light))
 	return u
 }
 

@@ -93,6 +93,7 @@ type monitor struct {
 	Since, LastDegradation                                                 int
 }
 type learner struct {
+	bound [2]bool
 	monitor
 	host                                                  string
 	lastProbe, lastFailure, changed, degraded, lastSample time.Time
@@ -124,7 +125,7 @@ func (l *learner) traffic(now time.Time, down, up float64, u usage) {
 		l.Direction = d
 	}
 	for i, r := range l.rate {
-		if d != mixed && d != i+1 {
+		if l.bound[i] || d != mixed && d != i+1 {
 			r = 0
 		}
 		l.Rates[i].observe(now, r, u.Active)
@@ -277,6 +278,8 @@ func (l *learner) analyse(now time.Time, q quality) {
 }
 
 type decision struct {
+	Raw                             [5][2]float64
+	Contribution                    [5]float64
 	Target, Limit, Floor            int
 	Limited, Recovery, FloorApplied bool
 	Download, Upload, Ratio         float64
@@ -327,12 +330,14 @@ func (b *scheduler) directional(metrics *[5]float64) {
 		}
 	}
 	if learned {
+		d.Raw[0] = [2]float64{-1, -1}
 		metrics[0] = ratio*parts[0] + (1-ratio)*parts[1]
 	}
+	d.Raw[4] = [2]float64{a.Usage.Effective, c.Usage.Effective}
 	metrics[4] = fraction(1+c.Usage.Effective, 1+a.Usage.Effective)
 }
 func (b *scheduler) penalty(i int) int {
-	if !b.enabled(aware) {
+	if !b.enabled(aware) || b.learners[i].bound[0] || b.learners[i].bound[1] {
 		return 0
 	}
 	switch b.learners[i].State {

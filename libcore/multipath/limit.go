@@ -31,6 +31,7 @@ func (b *bucket) refill(now time.Time) {
 }
 
 type limiter struct {
+	controllers   [2][2]control
 	mask          atomic.Uint32
 	mu            sync.Mutex
 	cfg           limitConfig
@@ -79,6 +80,7 @@ func (s *Signals) ConfigureLimiter(raw string) {
 	if r.cfg == c {
 		return
 	}
+	r.controllers = [2][2]control{}
 	r.cfg = c
 	r.apply(time.Now(), c.Rates)
 }

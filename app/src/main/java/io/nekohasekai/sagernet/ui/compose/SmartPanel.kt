@@ -1,0 +1,259 @@
+package io.nekohasekai.sagernet.ui.compose
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.telephony.TelephonyManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.nekohasekai.sagernet.R
+import io.nekohasekai.sagernet.SagerNet
+import io.nekohasekai.sagernet.aidl.ISagerNetService
+import io.nekohasekai.sagernet.bg.*
+import io.nekohasekai.sagernet.database.DataStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+import org.json.JSONObject
+import android.content.Intent
+import android.provider.Settings
+import android.content.pm.PackageManager
+import android.Manifest
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+
+@Composable
+internal fun IdentityHelp() {
+    val context = LocalContext.current
+    val labels = stringArrayResource(R.array.sm_identity)
+    fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+    val reason = when {
+        !granted(Manifest.permission.ACCESS_COARSE_LOCATION) && !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> 0
+        !granted(Manifest.permission.ACCESS_FINE_LOCATION) -> 1
+        Build.VERSION.SDK_INT >= 28 && context.getSystemService(LocationManager::class.java)?.isLocationEnabled == false -> 2
+        Build.VERSION.SDK_INT >= 29 && !granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION) -> 3
+        else -> 4
+    }
+    Text(labels[reason] + ". " + labels[6])
+    if (reason < 4) TextButton({
+        val intent = if (reason == 2) Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+        runCatching { context.startActivity(intent) }
+    }) { Text(labels[5]) }
+}
+
+@Composable
+internal fun WhyWeights(b: JSONObject, wifi: Int) {
+    val decision = b.optJSONObject("Decision") ?: return
+    var show by rememberSaveable { mutableStateOf(false) }
+    TextButton({ show = !show }) { Text(stringResource(R.string.sm_why)) }
+    if (!show) return
+    if (wifi == 0 || wifi == 100 || decision.optInt("Limit") == 0) {
+        Text(stringResource(reasonLabel(b.optString("Reason"))))
+        return
+    }
+    val l = stringArrayResource(R.array.sm_decision)
+    Text(l[0] + " " + decision.getInt("Target") + "% · " + l[1] + " $wifi%")
+    Text(l[2] + " " + decision.getInt("Floor") + "% · " + l[3] + " " + decision.getInt("Limit"))
+    listOf("Recovery","FloorApplied","Limited").forEachIndexed { i, key -> if (decision.optBoolean(key)) Text(l[i+4]) }
+    val factors = decision.optJSONArray("Metrics") ?: return
+    if (b.getJSONArray("Channels").getJSONObject(0).optInt("Score",-1) < 0) return
+    Text(l[7])
+    for (i in 0..4) {
+        val x = factors.optDouble(i)
+        if (x.isFinite() && abs(x-.5) > .005) Text(l[i+8] + " · " + probeText(x*100))
+    }
+    if (decision.optDouble("Ratio") > 0) Text(l[13] + " · " + probeText(decision.getDouble("Ratio")*100) + "%")
+}
+
+@Composable
+internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expanded: Boolean, ready: Boolean) {
+    val m = q.optJSONObject("Monitor") ?: return
+    val b = policy.getJSONObject("balance")
+    val adaptive = b.optInt("Strategy") == 1 && policy.optBoolean("learning")
+    if (adaptive && ready) Text(stringArrayResource(R.array.sm_states)[m.getInt("State")])
+    if (!expanded || !ready) return
+    val l = stringArrayResource(R.array.sm_detail)
+    val u = m.getJSONObject("Usage")
+    listOf("Open","Opening","Active","Idle","LongIdle","Closing","Stalled","Effective","RecentBytes").forEachIndexed { i,k ->
+        Text(l[i+5] + " · " + if (k == "Effective") probeText(u.getDouble(k)) else u.getLong(k).toString())
+    }
+    if (!adaptive) return
+    val d = stringArrayResource(R.array.sm_directions)
+    Text(d[m.getInt("Direction")])
+    val samples = m.getJSONArray("Counts")
+    val latency = m.getJSONArray("Latencies")
+    for (i in 0..3) {
+        val label = if (i == 0) l[14] else l[16] + " · " + d[i]
+        Text(label + " · " + if (samples.getInt(i) < (if (i == 0) 3 else 2)) "—" else probeText(latency.getDouble(i)))
+    }
+    val category = m.getInt("Category")
+    Text(stringResource(R.string.sm_loaded) + " · " + stringArrayResource(R.array.sm_categories)[category])
+    if (category > 0) Text("%.1f %s (%.1f%%)".format(m.getDouble("Increase"), stringResource(R.string.mb_ms), m.getDouble("Relative")))
+    for (i in 0..1) {
+        val r = m.getJSONArray("Rates").getJSONObject(i)
+        val valid = r.getInt("Count") >= 5
+        Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.getDouble("Typical")) + " / " + probeText(r.getDouble("Recent")))
+        if (valid) Text(l[1]+" "+probeText(100*r.getDouble("Confidence"))+"% · "+l[2]+" "+r.getInt("Count")+" · "+l[3]+" "+r.getInt("Age"))
+    }
+    if (m.optInt("LastDegradation",-1) >= 0) Text(l[4]+" · "+m.getInt("LastDegradation"))
+    val decision = b.getJSONObject("Decision")
+    if (decision.optInt("Limit") > 0 && q.getInt("Weight") in 1..99) {
+        val target = decision.getInt("Target").let { if (index == 0) it else 100-it }
+        Text(l[17]+" · $target%")
+        if (decision.optBoolean("Recovery")) Text(l[18]+" · "+abs(target-q.getInt("Weight")))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SmartChart(kind: Int, data: List<Map<Long,Double>>, end: Long, span: Int, seconds: Boolean = false) {
+    val colors = palette()
+    val labels = if (kind == 6) stringArrayResource(R.array.sm_process).take(2)
+        else listOf(stringResource(R.string.mp_wifi), stringResource(R.string.mp_mobile))
+    val percent = kind in 3..5
+    val ceiling = if (percent) 100.0 else data.maxOf { it.values.maxOrNull() ?: 0.0 }.coerceAtLeast(.01)
+    var selected by rememberSaveable(span) { mutableLongStateOf(-1) }
+    var mask by rememberSaveable { mutableIntStateOf(3) }
+    val start = end-span+1
+    Panel(stringArrayResource(R.array.sm_charts)[kind]) {
+        FlowRow {
+            labels.forEachIndexed { i, name ->
+                val bit = 1 shl i
+                FilterChip(mask and bit != 0, { if (mask != bit) mask = mask xor bit }, { Text("● $name", color = colors[i]) })
+            }
+        }
+        if (data.all { it.isEmpty() }) { Text("—"); return@Panel }
+        Text(if (percent) "100%" else probeText(ceiling))
+        val current by rememberUpdatedState(start)
+        Canvas(Modifier.fillMaxWidth().height(132.dp).pointerInput(span) {
+            detectTapGestures { selected = current + (it.x/size.width*(span-1)).toInt() }
+        }) {
+            val step = size.width / (span-1)
+            for (i in 0..1) {
+                if (mask and (1 shl i) == 0) continue
+                var last: Offset? = null
+                for (time in start..end) {
+                    val v = data[i][time]
+                    if (v == null) { last = null; continue }
+                    val point = Offset(step*(time-start).toFloat(), size.height*(1f-(v/ceiling).toFloat()))
+                    val previous = last
+                    if (previous != null) drawLine(colors[i], previous, point, 2.dp.toPx())
+                    else drawCircle(colors[i], 2.dp.toPx(), point)
+                    if (time == selected) drawCircle(colors[i], 5.dp.toPx(), point)
+                    last = point
+                }
+            }
+        }
+        val unit = if (seconds) 1000L else 60000L
+        val anchor = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+        fun clock(t: Long) = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(anchor+t*unit))
+        Text("0   ·   " + clock(start) + " – " + clock(end))
+        if (selected in start..end) {
+            Text(clock(selected))
+            for (i in 0..1) if (mask and (1 shl i) != 0) Text(labels[i] + " · " + (data[i][selected]?.let { probeText(it) + if (percent) "%" else "" } ?: "—"))
+        }
+    }
+}
+
+private fun minuteValues(line: String): List<Map<Long,Double>> {
+    val series = List(6) { mutableMapOf<Long,Double>() }
+    line.split('|').filter(String::isNotBlank).forEach { row ->
+        val a = row.split(',').map(String::toLong)
+        fun add(i: Int, n: Long, divisor: Long, scale: Double) {
+            if (divisor > 0) series[i][a[0]] = n.toDouble()*scale/divisor
+        }
+        add(0,a[1],a[3],.008)
+        add(1,a[2],a[3],.008)
+        add(2,a[12],a[11],1.0)
+        add(3,a[7],a[8],1.0)
+        add(4,a[4],a[3],100.0)
+        add(5,a[5],a[6],100.0)
+    }
+    return series
+}
+
+@Composable
+internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
+    var period by rememberSaveable { mutableIntStateOf(0) }
+    val owner = LocalLifecycleOwner.current
+    var rows by remember { mutableStateOf(emptyList<String>()) }
+    val provider by rememberUpdatedState(service)
+    LaunchedEffect(owner, resources, period) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            do {
+                val binder = provider()
+                rows = withContext(Dispatchers.IO) {
+                    runCatching { binder?.multiPathDashboard(0,0,if (resources) 20 else 10+period)?.split(';').orEmpty() }.getOrDefault(emptyList())
+                }
+                delay(60000)
+            } while (true)
+        }
+    }
+    val span = listOf(60,360,720,1440)[period]
+    val series = remember(rows) { if (resources || rows.size != 3) emptyList() else rows.drop(1).map(::minuteValues) }
+    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text(stringResource(R.string.sm_note))
+            if (!resources) Choices(stringArrayResource(R.array.sm_hours).toList(),period) { period = it }
+        }
+        if (resources && rows.size == 2) item {
+            val heap = rows[1].split('|').filter(String::isNotBlank).map { it.split(',').map(String::toLong) }
+            val labels = stringArrayResource(R.array.sm_process)
+            val last = heap.lastOrNull()
+            Panel(stringResource(R.string.sm_resources)) {
+                if (last != null) for (i in 1..4) {
+                    Text(labels[i-1]+" · "+when {
+                        last[i] < 0 -> "—"
+                        i < 3 -> probeText(last[i]/1048576.0)
+                        else -> last[i].toString()
+                    })
+                }
+                val stats = rows[0].split(',').map(String::toLong)
+                stats.dropLast(1).forEachIndexed { i, n ->
+                    Text(labels[4+i]+" · "+when {
+                        n < 0 -> "—"
+                        i in 9..12 -> stringResource(if (n == 1L) android.R.string.yes else android.R.string.no)
+                        else -> n.toString()
+                    })
+                }
+                Text(labels.last()+" · "+stringResource(modeLabel(ChannelMode.entries[stats.last().toInt()])))
+            }
+            if (last != null) SmartChart(6,List(2) { i -> heap.associate { it[0]/60000 to it[1+i]/1048576.0 } },last[0]/60000,1440)
+        }
+        if (series.size == 2) items(6) { i ->
+            SmartChart(i, series.map { it[i] },rows.first().toLong()/60000,span)
+        }
+    }
+}

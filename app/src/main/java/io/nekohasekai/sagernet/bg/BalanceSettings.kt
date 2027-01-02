@@ -10,23 +10,29 @@ internal data class BalanceSettings(
     val wifi: Int = 50,
     val interval: Int = 30,
     val minimum: Int = 10,
+    val flags: Int = 15,
+    val preference: Int = 0,
+    val history: Boolean = true,
 ) {
-    fun encode() = listOf(strategy.name, preset.name, wifi, interval, minimum).joinToString(",")
+    fun encode() = listOf(strategy.name, preset.name, wifi, interval, minimum, flags, preference, history).joinToString(",")
 
     companion object {
         fun decode(raw: String): BalanceSettings? {
             val f = raw.split(',')
-            if (f.size != 5) return null
+            if (f.size != 5 && f.size != 8) return null
             return runCatching {
                 BalanceSettings(Strategy.valueOf(f[0]), Preset.valueOf(f[1]), f[2].toInt().coerceIn(1, 99),
-                    f[3].toInt().takeIf { it in listOf(10, 30, 60) } ?: 30, f[4].toInt().coerceIn(1, 49))
+                    f[3].toInt().takeIf { it in listOf(10, 30, 60) } ?: 30, f[4].toInt().coerceIn(1, 49),
+                    f.getOrNull(5)?.toInt()?.coerceIn(0,15) ?: 15,
+                    f.getOrNull(6)?.toInt()?.coerceIn(0,3) ?: 0,
+                    f.getOrNull(7)?.toBooleanStrict() ?: true)
             }.getOrNull()
         }
     }
 }
 
 internal fun WifiPolicy.effectiveBalance(global: BalanceSettings): BalanceSettings {
-    if (mode != ChannelMode.AGGREGATION) return BalanceSettings()
+    if (mode != ChannelMode.AGGREGATION) return global.copy(strategy = Strategy.ROUND_ROBIN)
     val local = balance ?: return global
     return global.copy(strategy = local.strategy, preset = local.preset, wifi = local.wifi)
 }
@@ -37,6 +43,7 @@ internal fun probeText(value: Double): String =
 internal class ProbeHistory {
     private val points = ArrayDeque<String>()
     private val last = arrayOf("", "")
+    fun clear() { points.clear(); last.fill("") }
     fun sample(channel: Int, generation: Long, count: Int, time: Long, value: Double) {
         if (generation <= 0 || count <= 0 || value <= 0 || !value.isFinite()) return
         val key = "$generation,$count,$value"

@@ -15,6 +15,13 @@ internal object DiagnosticExport {
     fun settings(enabled: Boolean, startup: Int, recovery: Int): String =
         "enableMultiPath=$enabled\nmpStartup=$startup\nmpRecovery=$recovery\nOther settings: $hidden"
 
+    fun monitoring(raw: String): String {
+        val numbers = raw.split(',')
+        if (numbers.size != 20 || numbers.any { it.toLongOrNull() == null }) return ""
+        return "MultiPath 3.1 strategy,preset,interval,2x(ready,meanMs,jitterMs,weight,failures,congestionMs),pending,resumed,startTimeout,recoveryTimeout,limit\n" +
+            numbers.joinToString(",") { it.toLong().toString() } + "\n"
+    }
+
     fun summarize(lines: Sequence<String>): String {
         val counts = IntArray(causes.size)
         var total = 0

@@ -15,8 +15,9 @@ object SendLog {
     val logFile: File
         get() = File(SagerNet.application.cacheDir, "neko.log")
 
-    fun buildLog(): String = buildString {
+    fun buildLog(summary: String = ""): String = buildString {
         append(CrashHandler.buildReportHeader())
+        append(DiagnosticExport.monitoring(summary))
         append("Logcat: \n\n")
 
         append(systemSummary())
@@ -34,13 +35,13 @@ object SendLog {
     }.getOrDefault("[REDACTED]")
 
     // Create full log and send
-    fun sendLog(context: Context, title: String) {
+    fun sendLog(context: Context, title: String, summary: String = "") {
         val logFile = File.createTempFile(
             "$title ",
             ".log",
             File(app.cacheDir, "log").also { it.mkdirs() })
 
-        logFile.writeText(buildLog())
+        logFile.writeText(buildLog(summary))
 
         context.startActivity(
             Intent.createChooser(

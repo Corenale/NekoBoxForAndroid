@@ -1,0 +1,36 @@
+<resources>
+    <string name="sm_advanced">Расширенные настройки адаптивной балансировки</string>
+    <string-array name="sm_options"><item>Пассивное изучение сети</item><item>Учитывать перегрузку</item><item>Быстрое снижение веса</item><item>Плавное восстановление</item><item>История сети</item></string-array>
+    <string name="sm_pref">Приоритет трафика</string>
+    <string-array name="sm_prefs"><item>Автоматически</item><item>Приоритет загрузки</item><item>Приоритет отдачи</item><item>Поровну</item></string-array>
+    <string name="sm_legacy">Отключите изучение сети для возврата к Adaptive 3.0.</string>
+    <string name="sm_why">Почему выбраны эти веса?</string>
+    <string-array name="sm_decision"><item>Цель Wi-Fi</item><item>Применено</item><item>Минимум на канал</item><item>Предел изменения (п. п.)</item><item>Плавное восстановление</item><item>Применён минимум</item><item>Ограничение шага или мёртвая зона</item><item>Выше 50 преимущество Wi-Fi, ниже 50 преимущество мобильной сети</item><item>Скорость</item><item>Задержка пробы</item><item>Джиттер</item><item>Надёжность</item><item>Эффективная нагрузка</item><item>Вклад загрузки</item></string-array>
+    <string-array name="sm_states"><item>Сбор данных</item><item>Норма</item><item>Повышенная задержка</item><item>Возможна перегрузка</item><item>Вероятная перегрузка</item><item>Сильное ухудшение</item><item>Восстановление</item></string-array>
+    <string-array name="sm_directions"><item>Простой</item><item>Загрузка</item><item>Отдача</item><item>Смешанная нагрузка</item></string-array>
+    <string-array name="sm_categories"><item>Недостаточно данных</item><item>Низкий</item><item>Умеренный</item><item>Высокий</item><item>Очень высокий</item></string-array>
+    <string name="sm_loaded">Предполагаемый рост задержки под нагрузкой</string>
+    <string-array name="sm_detail"><item>Типичная / недавняя (Мбит/с)</item><item>Уверенность</item><item>Замеры</item><item>Возраст (с)</item><item>После ухудшения (с)</item><item>Открыто</item><item>Устанавливается</item><item>Передают данные</item><item>Простой</item><item>Длительный простой</item><item>Закрывается</item><item>Возможно зависли</item><item>Эффективная нагрузка</item><item>Недавние байты</item><item>Базовая задержка (мс)</item><item>Сравнительное качество каналов</item><item>Задержка пробы под нагрузкой (мс)</item><item>Цель</item><item>До цели восстановления (п. п.)</item></string-array>
+    <string name="sm_history">История сети</string>
+    <string name="sm_resources">Использование ресурсов</string>
+    <string name="sm_note">Минутные интервалы в памяти текущей сессии VPN. Перезапуск или сброс очищает историю. Пропуски означают отсутствие данных.</string>
+    <string-array name="sm_charts"><item>Загрузка (Мбит/с)</item><item>Отдача (Мбит/с)</item><item>Задержка пробы (мс)</item><item>Веса балансировщика</item><item>Доступность</item><item>Вероятная перегрузка</item><item>Память Go (МиБ)</item></string-array>
+    <string-array name="sm_hours"><item>1 ч</item><item>6 ч</item><item>12 ч</item><item>24 ч</item></string-array>
+    <string-array name="sm_process"><item>Процесс · выделено в куче Go (МиБ)</item><item>Занято кучей (МиБ)</item><item>Горутины</item><item>Дескрипторы процесса</item><item>Время работы MultiPath (с)</item><item>TCP</item><item>UDP</item><item>Регистрации</item><item>Ожидают</item><item>Завершаемые поколения</item><item>Закрыто</item><item>Отменено</item><item>Возможные зависания</item><item>Обход VPN</item><item>Маршрут IPv4 по умолчанию</item><item>Маршрут IPv6 по умолчанию</item><item>DNS в TUN</item><item>Исключено приложений</item><item>Явно включено приложений</item><item>Режим каналов</item></string-array>
+    <string-array name="sm_identity"><item>Нет разрешения на геолокацию</item><item>Для определения Wi-Fi нужна точная геолокация</item><item>Геолокация отключена</item><item>Android ограничивает определение Wi-Fi в фоне</item><item>Wi-Fi временно не опознан или совпадение неоднозначно</item><item>Открыть настройки</item><item>Для агрегации определять имя Wi-Fi необязательно.</item></string-array>
+    <string name="sm_profile">Ошибка сетевого профиля VPN</string>
+    <string name="sm_route">Android отклонил обязательный маршрут VPN</string>
+    <string name="sm_permission">Android запретил запуск VPN. Проверьте разрешение и другие активные VPN.</string>
+    <string name="sm_tun">Не удалось создать интерфейс VPN. Проверьте, нет ли другого активного VPN.</string>
+    <string name="sm_saving">Экономия энергии в простое</string>
+    <string name="sm_awake">Трафик возобновился</string>
+    <string name="sm_direction">Изменилось направление трафика</string>
+    <string name="sm_loaded_event">Задержка под нагрузкой выросла</string>
+    <string name="sm_baseline">Определена базовая задержка</string>
+    <string name="sm_suspect">Возможна перегрузка</string>
+    <string name="sm_confirmed">Повторные признаки перегрузки</string>
+    <string name="sm_severe">Обнаружено сильное ухудшение</string>
+    <string name="sm_healing">Начато плавное восстановление</string>
+    <string name="sm_healed">Качество восстановилось</string>
+    <string name="sm_confidence">Изменилась достоверность измерений</string>
+</resources>

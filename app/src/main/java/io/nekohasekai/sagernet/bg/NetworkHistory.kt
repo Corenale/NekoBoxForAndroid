@@ -9,7 +9,8 @@ internal data class Reading(
 // Counters span the preceding interval. For state durations use the previous
 // observation. Skip long sampling gaps rather than extrapolating across sleep.
 internal class NetworkHistory {
-    private class Minute(val id: Long) {
+    private class Minute(val id: Long) : Cloneable {
+        fun copyMinute() = super.clone() as Minute
         var down = 0L
         var up = 0L
         var elapsed = 0L
@@ -87,10 +88,14 @@ internal class NetworkHistory {
         }
     }
 
-    fun encode(now: Long, hours: Int): String {
+    fun encode(now: Long, hours: Int) = snapshot(now,hours)()
+
+    // Capture primitive counters under the manager lock, format after releasing it.
+    fun snapshot(now: Long, hours: Int): () -> String {
         val end = now / 60000
-        return (end-hours.coerceIn(1,24)*60+1..end).mapNotNull { id ->
-            if (id < 0) null else ring[(id%ring.size).toInt()]?.takeIf { it.id == id }?.encode()
-        }.joinToString("|")
+        val rows = (end-hours.coerceIn(1,24)*60+1..end).mapNotNull { id ->
+            if (id < 0) null else ring[(id%ring.size).toInt()]?.takeIf { it.id == id }?.copyMinute()
+        }
+        return { rows.joinToString("|") { it.encode() } }
     }
 }

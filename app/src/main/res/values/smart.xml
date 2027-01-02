@@ -33,4 +33,5 @@
     <string name="sm_healing">Gradual recovery started</string>
     <string name="sm_healed">Quality recovered</string>
     <string name="sm_confidence">Measurement confidence changed</string>
+    <string name="sm_correction">Wi-Fi congestion adjustment (pp)</string>
 </resources>

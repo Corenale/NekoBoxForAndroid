@@ -167,7 +167,7 @@ internal fun BalanceDetails(policy: JSONObject, i: Int, expanded: Boolean, disab
     val ms = stringResource(R.string.mb_ms)
     fun time(key: String, min: Int = 1) = if (n < min) none else number(key) + " " + ms
     Text(labels[0] + " · " + time("Last") + "   " + labels[1] + " · " + time("Jitter", 2))
-    Text(labels[2] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + q.getInt("Weight") + "%")
+    Text(stringArrayResource(R.array.sm_detail)[15] + " · " + (if (score < 0) none else "$score/100") + "   " + labels[3] + " · " + q.getInt("Weight") + "%")
     Text(labels[4] + " · " + if (n == 0) none else stringResource(R.string.mr_seconds, q.getInt("Age")))
     SmartDetails(policy, q, i, expanded, ready)
     if (!expanded) return

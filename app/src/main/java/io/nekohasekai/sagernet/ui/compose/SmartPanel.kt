@@ -1,29 +1,17 @@
 package io.nekohasekai.sagernet.ui.compose
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.telephony.TelephonyManager
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.unit.dp
@@ -32,18 +20,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.nekohasekai.sagernet.R
 import io.nekohasekai.sagernet.SagerNet
-import io.nekohasekai.sagernet.aidl.ISagerNetService
 import io.nekohasekai.sagernet.bg.*
-import io.nekohasekai.sagernet.database.DataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-
 import org.json.JSONObject
 import android.content.Intent
 import android.provider.Settings
@@ -94,6 +78,9 @@ internal fun WhyWeights(b: JSONObject, wifi: Int) {
         val x = factors.optDouble(i)
         if (x.isFinite() && abs(x-.5) > .005) Text(l[i+8] + " · " + probeText(x*100))
     }
+    val score = b.getJSONArray("Channels").getJSONObject(0).getInt("Score")
+    val appliedDelta = decision.getInt("Target") - score
+    if (appliedDelta != 0) Text(stringResource(R.string.sm_correction) + " " + "%+d".format(appliedDelta))
     if (decision.optDouble("Ratio") > 0) Text(l[13] + " · " + probeText(decision.getDouble("Ratio")*100) + "%")
 }
 
@@ -126,6 +113,13 @@ internal fun SmartDetails(policy: JSONObject, q: JSONObject, index: Int, expande
         val valid = r.getInt("Count") >= 5
         Text(d[i+1] + " · " + l[0] + " · " + if (!valid) "—" else probeText(r.getDouble("Typical")) + " / " + probeText(r.getDouble("Recent")))
         if (valid) Text(l[1]+" "+probeText(100*r.getDouble("Confidence"))+"% · "+l[2]+" "+r.getInt("Count")+" · "+l[3]+" "+r.getInt("Age"))
+    }
+    val decisionRates = b.getJSONObject("Decision")
+    if (q.optInt("Score",-1) >= 0 && decisionRates.optDouble("Ratio",0.0)>0) {
+        listOf("Download","Upload").forEachIndexed { i, key ->
+            val part = decisionRates.optDouble(key,-1.0)
+            if (part >= 0) Text(d[i+1]+" · "+l[15]+" "+probeText(if (index==0) part else 100-part)+"/100")
+        }
     }
     if (m.optInt("LastDegradation",-1) >= 0) Text(l[4]+" · "+m.getInt("LastDegradation"))
     val decision = b.getJSONObject("Decision")
@@ -208,21 +202,26 @@ private fun minuteValues(line: String): List<Map<Long,Double>> {
 internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
     var period by rememberSaveable { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
-    var rows by remember { mutableStateOf(emptyList<String>()) }
+    var rows by remember(period) { mutableStateOf(emptyList<String>()) }
+    var series by remember(period) { mutableStateOf(emptyList<List<Map<Long,Double>>>()) }
     val provider by rememberUpdatedState(service)
     LaunchedEffect(owner, resources, period) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             do {
                 val binder = provider()
-                rows = withContext(Dispatchers.IO) {
+                val raw = withContext(Dispatchers.IO) {
                     runCatching { binder?.multiPathDashboard(0,0,if (resources) 20 else 10+period)?.split(';').orEmpty() }.getOrDefault(emptyList())
                 }
+                series = withContext(Dispatchers.Default) {
+                    if (resources || raw.size != 3) emptyList() else raw.drop(1).map(::minuteValues)
+                }
+                rows = raw
                 delay(60000)
             } while (true)
         }
     }
     val span = listOf(60,360,720,1440)[period]
-    val series = remember(rows) { if (resources || rows.size != 3) emptyList() else rows.drop(1).map(::minuteValues) }
+
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text(stringResource(R.string.sm_note))
@@ -252,8 +251,57 @@ internal fun HistoryPage(service: ServiceProvider, resources: Boolean) {
             }
             if (last != null) SmartChart(6,List(2) { i -> heap.associate { it[0]/60000 to it[1+i]/1048576.0 } },last[0]/60000,1440)
         }
-        if (series.size == 2) items(6) { i ->
+        if (series.size == 2 && rows.size == 3) items(6) { i ->
             SmartChart(i, series.map { it[i] },rows.first().toLong()/60000,span)
         }
     }
+}
+
+// Display only. Never feed a cached Android callback into Direct authorization.
+@Composable
+internal fun visibleWifiName(generation: String): String {
+    val owner = LocalLifecycleOwner.current
+    var name by remember(generation) { mutableStateOf("") }
+    LaunchedEffect(owner, generation) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val native = SagerNet.application.nativeInterface
+            if (!native.hasForegroundWifiLocationPermission()) return@repeatOnLifecycle
+            val cm = SagerNet.connectivity
+            name = WifiRules.identity().ssid
+            if (Build.VERSION.SDK_INT < 31) {
+                try { kotlinx.coroutines.awaitCancellation() } finally { name = "" }
+            }
+            val request = android.net.NetworkRequest.Builder()
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
+            val names = mutableMapOf<android.net.Network,String>()
+            val callback = object : android.net.ConnectivityManager.NetworkCallback(
+                android.net.ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
+            ) {
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                    val info = caps.transportInfo as? android.net.wifi.WifiInfo
+                    val ssid = info?.ssid.orEmpty().removeSurrounding("\"")
+                    names[network] = ssid.takeIf { WifiIdentity(it).known }.orEmpty()
+                    name = names.values.singleOrNull().orEmpty()
+                }
+                override fun onLost(network: android.net.Network) {
+                    names.remove(network)
+                    name = names.values.singleOrNull().orEmpty()
+                }
+            }
+            try {
+                cm.registerNetworkCallback(request,callback,android.os.Handler(android.os.Looper.getMainLooper()))
+                kotlinx.coroutines.awaitCancellation()
+            } catch (_: SecurityException) {
+                name = ""
+            } catch (e: RuntimeException) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                name = ""
+            } finally {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+                name = ""
+            }
+        }
+    }
+    return name
 }

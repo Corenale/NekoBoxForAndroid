@@ -166,19 +166,27 @@ class VpnService :
             throw IllegalStateException(getString(R.string.sm_profile), e)
         }
         metered = DataStore.meteredNetwork
-        val builder =
-            Builder()
+        val builder = Builder()
+        try {
+            builder
                 .setConfigureIntent(SagerNet.configureIntent(this))
                 .setSession(getString(R.string.app_name))
                 .setMtu(plan.mtu)
 
-        // interface addresses (IPv4 and/or IPv6, never an unrequested family)
-        plan.inet4Address?.let { builder.addAddress(it.address, it.prefixLength) }
-        plan.inet6Address?.let { builder.addAddress(it.address, it.prefixLength) }
+            // interface addresses (IPv4 and/or IPv6, never an unrequested family)
+            plan.inet4Address?.let { builder.addAddress(it.address, it.prefixLength) }
+            plan.inet6Address?.let { builder.addAddress(it.address, it.prefixLength) }
 
-        // Effective in-TUN DNS servers computed by sing-tun 1.14 from
-        // dns_mode/dns_address and the configured address families.
-        plan.dnsServers.forEach(builder::addDnsServer)
+            // Effective in-TUN DNS servers computed by sing-tun 1.14 from
+            // dns_mode/dns_address and the configured address families.
+            plan.dnsServers.forEach(builder::addDnsServer)
+        } catch (e: IllegalArgumentException) {
+            if (multiPath == null) throw e
+            throw IllegalStateException(getString(R.string.sm_profile), e)
+        } catch (e: SecurityException) {
+            if (multiPath == null) throw e
+            throw IllegalStateException(getString(R.string.sm_permission), e)
+        }
 
         // route ranges flattened by sing-box BuildAutoRouteRanges(true)
         if (multiPath != null) {

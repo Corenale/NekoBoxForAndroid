@@ -33,4 +33,5 @@
     <string name="sm_healing">Начато плавное восстановление</string>
     <string name="sm_healed">Качество восстановилось</string>
     <string name="sm_confidence">Изменилась достоверность измерений</string>
+    <string name="sm_correction">Коррекция Wi-Fi из-за перегрузки (п. п.)</string>
 </resources>

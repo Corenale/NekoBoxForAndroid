@@ -345,10 +345,10 @@ private fun LinkCard(d: Dashboard, i: Int, units: Units) {
     val f = c.fields
     var expanded by rememberSaveable { mutableStateOf(false) }
     val name = stringResource(if (i == 0) R.string.mp_wifi else R.string.mp_mobile)
-    val identity = remember(f[11], c.physical) {
-        if (c.physical == "missing") "" else if (i == 0) {
-            runCatching { SagerNet.application.nativeInterface.wifiState().substringBeforeLast(',') }.getOrDefault("")
-        } else mobileType()
+    val identity = when {
+        c.physical == "missing" -> ""
+        i == 0 -> visibleWifiName(f[11])
+        else -> remember(f[11],c.physical) { mobileType() }
     }
     val policy = d.policy
     val direct = i == 0 && policy.optString("route") == "DIRECT"
